@@ -1,0 +1,34 @@
+# Build outputs
+/build/
+/dist/
+*.o
+*.d
+*.elf
+*.nro
+*.nacp
+*.map
+*.lst
+
+# Local account data and caches (including interrupted saves)
+/data/
+*.cookies
+*.cookies.*
+progress.json
+progress.json.*
+covers/
+
+# Local credentials and environment configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+
+# Editor and OS metadata
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+.impeccable.md

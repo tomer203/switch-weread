@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check release version
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo 'Expected a version tag such as v0.3.1 or v0.4.0-rc.1' >&2
+            exit 1
+          }
+          version=$(awk '$1 == "APP_VERSION" && $2 == ":=" { print $3 }' switch.mk)
+          [[ "$RELEASE_TAG" == "v$version" ]] || {
+            echo 'Tag must match APP_VERSION in switch.mk' >&2
+            exit 1
+          }
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+            libmbedtls-dev libxml2-dev libjansson-dev libcurl4-openssl-dev \
+            libarchive-dev libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev fonts-dejavu-core zip
+
+      - name: Run offline tests
+        run: make check
+
+      - name: Build Switch application
+        run: make docker
+
+      - name: Package release assets
+        run: |
+          make package
+          mkdir -p dist/release
+          cp dist/switch-weread.zip "dist/release/switch-weread-$RELEASE_TAG.zip"
+          cp dist/switch/switch-weread/switch-weread.nro "dist/release/switch-weread-$RELEASE_TAG.nro"
+          cd dist/release
+          sha256sum ./*.zip ./*.nro > SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          assets=("dist/release/switch-weread-$RELEASE_TAG.zip" "dist/release/switch-weread-$RELEASE_TAG.nro" dist/release/SHA256SUMS)
+          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            flags=(--verify-tag --draft --generate-notes)
+            if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$RELEASE_TAG" \
+              --title "Switch WeRead $RELEASE_TAG" "${flags[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          if [[ $(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft) == true ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false
+          fi

@@ -1,0 +1,74 @@
+#include <libxml/HTMLparser.h>
+
+#include "reader.hpp"
+
+#include <cerrno>
+#include <cstdio>
+#include <stdexcept>
+#include <sys/stat.h>
+
+namespace weread {
+
+std::vector<ILine> wrapText(const std::string& text, int width, const std::function<int(const std::string&)>& measure) {
+    if (width <= 0 || text.find('\0') != std::string::npos ||
+        !xmlCheckUTF8(reinterpret_cast<const xmlChar*>(text.c_str())))
+        throw std::runtime_error("分页输入无效");
+    std::vector<ILine> lines;
+    size_t start = 0, cursor = 0;
+    while (cursor < text.size()) {
+        if (text[cursor] == '\n' || text[cursor] == '\r') {
+            lines.push_back({start, text.substr(start, cursor - start)});
+            if (text[cursor] == '\r' && cursor + 1 < text.size() && text[cursor + 1] == '\n') ++cursor;
+            start = ++cursor;
+            continue;
+        }
+        const auto c = static_cast<unsigned char>(text[cursor]);
+        const size_t bytes = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+        const auto candidate = text.substr(start, cursor + bytes - start);
+        if (cursor > start && measure(candidate) > width) {
+            lines.push_back({start, text.substr(start, cursor - start)});
+            start = cursor;
+        }
+        cursor += bytes;
+    }
+    if (start < text.size()) lines.push_back({start, text.substr(start)});
+    return lines;
+}
+
+void recoverFile(const std::string& path) {
+    struct stat current;
+    if (stat(path.c_str(), &current) == 0) return;
+    if (errno != ENOENT) throw std::runtime_error("无法读取保存的数据");
+    if (std::rename((path + ".bak").c_str(), path.c_str()) != 0 && errno != ENOENT)
+        throw std::runtime_error("无法恢复上次保存的数据");
+}
+
+void saveFile(const std::string& path, const std::string& content) {
+    recoverFile(path);
+    const auto temp = path + ".tmp";
+    const auto backup = path + ".bak";
+    FILE* file = std::fopen(temp.c_str(), "wb");
+    if (!file) throw std::runtime_error("无法写入 SD 卡");
+    const bool written = std::fwrite(content.data(), 1, content.size(), file) == content.size();
+    const bool flushed = std::fflush(file) == 0;
+    const bool closed = std::fclose(file) == 0;
+    if (!written || !flushed || !closed) {
+        std::remove(temp.c_str());
+        throw std::runtime_error("保存失败，原有数据已保留");
+    }
+    // Switch fsFsRenameFile does not replace an existing destination.
+    // Keep the previous file until the complete replacement has been installed.
+    if (std::remove(backup.c_str()) != 0 && errno != ENOENT)
+        throw std::runtime_error("无法清理上次保存的备份");
+    const bool previous = std::rename(path.c_str(), backup.c_str()) == 0;
+    if (!previous && errno != ENOENT) throw std::runtime_error("无法保留原数据，保存已停止");
+    if (std::rename(temp.c_str(), path.c_str()) != 0) {
+        if (previous && std::rename(backup.c_str(), path.c_str()) != 0)
+            throw std::runtime_error("保存中断，原数据保留在 .bak 文件中");
+        throw std::runtime_error("保存失败，原有数据已保留");
+    }
+    if (previous && std::remove(backup.c_str()) != 0)
+        throw std::runtime_error("新数据已保存，但旧备份无法删除");
+}
+
+}
