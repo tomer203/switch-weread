@@ -11,6 +11,8 @@
 
 `romfs/SourceHanSerifCN-Regular.otf` 是 Adobe [思源宋体](https://github.com/adobe-fonts/source-han-serif)的简体中文 Regular 字体（2.003），原样分发，适用 SIL Open Font License 1.1。完整许可保留于 `vendor/source-han-serif-LICENSE`，发布包中带同名副本。
 
+`romfs/SourceHanSansCN-Regular.otf` 与 `romfs/SourceHanSansCN-Medium.otf` 是 Adobe [思源黑体](https://github.com/adobe-fonts/source-han-sans)的简体中文字体，原样分发，适用 SIL Open Font License 1.1。完整许可保留于 `vendor/source-han-sans-LICENSE`，发布包中带同名副本。Regular 用于界面与正文，Medium 用于标题，避免模拟加粗。
+
 ## 应用图标
 
 `assets/icon.png` 来自微信读书官网公开的 [Apple Touch Icon](https://rescdn.qqmail.com/node/wr/wrpage/style/images/independent/appleTouchIcon/apple-touch-icon-152x152.png)，`assets/icon.jpg` 是为 NRO 打包转换的 256×256 JPEG。

@@ -6,6 +6,15 @@
 #include <stdexcept>
 
 int main() {
+    weread::AutoPageTimer timer;
+    assert(!timer.tick(1000, 5, true, false, "page1"));
+    for (int t = 2000; t < 6000; t += 1000) assert(!timer.tick(t, 5, true, false, "page1"));
+    assert(timer.tick(6000, 5, true, false, "page1"));
+    assert(!timer.tick(7000, 5, true, false, "page2"));
+    assert(!timer.tick(8000, 5, true, true, "page2"));
+    assert(!timer.tick(9000, 5, false, false, "page2"));
+    assert(!timer.tick(20000, 5, true, false, "page2"));
+    assert(!timer.tick(21000, 0, true, false, "page2"));
     using namespace weread;
     ReadingTime clock;
     clock.tick(0, "123", true, false);

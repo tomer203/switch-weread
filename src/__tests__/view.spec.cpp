@@ -1,4 +1,5 @@
 #include "view.hpp"
+#include <tuple>
 #include <SDL_image.h>
 #include <cassert>
 #include <cstdlib>
@@ -11,11 +12,11 @@ int main(int argc, char** argv) {
     auto* renderer = SDL_CreateSoftwareRenderer(canvas); assert(renderer);
     const char* path = std::getenv("WEREAD_TEST_FONT");
     if (!path) path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-    std::map<std::pair<int,int>,TTF_Font*> fonts;
+    std::map<std::tuple<int,int,bool>,TTF_Font*> fonts;
     int size = 30;
     const FontLookup font = [&](const ITextStyle& style) {
-        const auto key = std::make_pair(static_cast<int>(size*style.scale), (style.bold?TTF_STYLE_BOLD:0)|(style.italic?TTF_STYLE_ITALIC:0));
-        if (!fonts.count(key)) { fonts[key]=TTF_OpenFont(path,key.first); assert(fonts[key]); TTF_SetFontStyle(fonts[key],key.second); }
+        const auto key = std::make_tuple(static_cast<int>(size*style.scale), (style.bold && !style.heading?TTF_STYLE_BOLD:0)|(style.italic?TTF_STYLE_ITALIC:0), style.heading);
+        if (!fonts.count(key)) { const char* heading = std::getenv("WEREAD_TEST_HEADING_FONT"); fonts[key]=TTF_OpenFont(style.heading && heading ? heading : path,std::get<0>(key)); assert(fonts[key]); TTF_SetFontStyle(fonts[key],std::get<1>(key)); }
         return fonts[key];
     };
     {
@@ -37,7 +38,17 @@ int main(int argc, char** argv) {
         assert(image && bold);
         const auto saved=pages.back().offset;size=40;
         const auto larger=layoutDocument(renderer,doc,size,font);
-        assert(documentPage(larger,saved)<larger.size());size=30;
+        assert(documentPage(larger,saved)<larger.size());
+        const auto nextChapter = parseDocument("<p>Next chapter body</p>", "", true);
+        size = 24;
+        const auto smallChapter = layoutDocument(renderer, nextChapter, size, font);
+        size = 40;
+        DocumentCache cache;
+        cache.put("book:next", std::make_shared<IDocument>(nextChapter));
+        const auto nextPages = layoutDocument(renderer, *cache.get("book:next"), size, font);
+        assert(nextPages.front().items.front().rect.w > smallChapter.front().items.front().rect.w);
+        assert(nextPages.front().items.front().rect.h > smallChapter.front().items.front().rect.h);
+        size=30;
         SDL_SetRenderDrawColor(renderer,246,243,235,255);SDL_RenderClear(renderer);
         drawPage(renderer,pages[0],font,{36,47,49,255});SDL_RenderPresent(renderer);
         if(argc>1) {

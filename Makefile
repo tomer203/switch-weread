@@ -16,6 +16,10 @@ build/host:
 	mkdir -p $@
 
 check: | build/host
+	$(HOST_CXX) $(HOST_FLAGS) src/voice.cpp src/__tests__/voice.spec.cpp $(HOST_LIBS) -o build/host/voice.spec
+	./build/host/voice.spec
+	$(HOST_CXX) $(HOST_FLAGS) src/highlights.cpp src/document.cpp src/__tests__/highlights.spec.cpp $(HOST_LIBS) -o build/host/highlights.spec
+	./build/host/highlights.spec
 	$(HOST_CXX) $(HOST_FLAGS) src/settings.cpp src/__tests__/settings.spec.cpp $(shell pkg-config --cflags --libs jansson) -o build/host/settings.spec
 	./build/host/settings.spec
 	$(HOST_CXX) $(HOST_FLAGS) src/document.cpp src/__tests__/document.spec.cpp $(HOST_LIBS) -o build/host/document.spec
@@ -26,7 +30,7 @@ check: | build/host
 	./build/host/view.spec
 	$(HOST_CXX) $(HOST_FLAGS) src/reading.cpp src/protocol.cpp src/__tests__/reading.spec.cpp $(HOST_LIBS) -o build/host/reading.spec
 	./build/host/reading.spec
-	$(HOST_CXX) $(HOST_FLAGS) src/login.cpp src/__tests__/login.spec.cpp $(shell pkg-config --cflags --libs jansson) -o build/host/login.spec
+	$(HOST_CXX) $(HOST_FLAGS) src/login.cpp src/__tests__/login.spec.cpp $(shell pkg-config --cflags --libs jansson libcurl) -o build/host/login.spec
 	./build/host/login.spec
 	$(HOST_CXX) $(HOST_FLAGS) src/protocol.cpp src/__tests__/protocol.spec.cpp -lmbedcrypto -o build/host/protocol.spec
 	./build/host/protocol.spec
@@ -34,18 +38,18 @@ check: | build/host
 	./build/host/reader.spec
 
 smoke: | build/host
-	$(HOST_CXX) $(HOST_FLAGS) src/client.cpp src/shelf.cpp src/document.cpp src/reading.cpp src/login.cpp src/protocol.cpp src/reader.cpp src/__tests__/client.spec.cpp $(HOST_LIBS) -o build/host/client.spec
+	$(HOST_CXX) $(HOST_FLAGS) src/client.cpp src/highlights.cpp src/shelf.cpp src/document.cpp src/reading.cpp src/login.cpp src/protocol.cpp src/reader.cpp src/__tests__/client.spec.cpp $(HOST_LIBS) -o build/host/client.spec
 	./build/host/client.spec
 
 package:
 	test -s dist/switch/switch-weread/switch-weread.nro
 	test -s dist/licenses/devkitpro/packages.txt
-	cp README.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md dist/
+	cp README.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md credentials.example.json dist/
 	mkdir -p dist/licenses
-	cp vendor/weread-reference-LICENSE vendor/source-han-serif-LICENSE dist/licenses/
+	cp vendor/weread-reference-LICENSE vendor/source-han-serif-LICENSE vendor/source-han-sans-LICENSE dist/licenses/
 	cp vendor/qrcodegen.h dist/licenses/qrcodegen-MIT.txt
 	mkdir -p build
-	cd dist && zip -q -r - switch/switch-weread/switch-weread.nro README.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md licenses > ../build/switch-weread.zip
+	cd dist && zip -q -r - switch/switch-weread/switch-weread.nro README.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md credentials.example.json licenses > ../build/switch-weread.zip
 	mv build/switch-weread.zip dist/switch-weread.zip
 
 clean:

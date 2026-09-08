@@ -11,6 +11,36 @@
 #include <stdexcept>
 
 namespace weread {
+
+std::shared_ptr<const IDocument> DocumentCache::get(const std::string& key) {
+    for (auto it = _entries.begin(); it != _entries.end(); ++it) {
+        if (it->key != key) continue;
+        _entries.splice(_entries.begin(), _entries, it);
+        return _entries.front().document;
+    }
+    return {};
+}
+
+void DocumentCache::put(const std::string& key, std::shared_ptr<const IDocument> document) {
+    if (!document || !document->warning.empty() || document->blocks.empty()) return;
+    size_t bytes = sizeof(IDocument);
+    for (const auto& block : document->blocks) {
+        bytes += sizeof(IBlock) + block.image.size() + block.alt.size();
+        for (const auto& run : block.runs) bytes += sizeof(IRun) + run.text.size();
+    }
+    for (const auto& image : document->images) bytes += image.first.size() + image.second.size();
+    constexpr size_t limit = 48 * 1024 * 1024;
+    if (bytes > limit) return;
+    _entries.remove_if([&](const IEntry& entry) { return entry.key == key; });
+    _entries.push_front({key, std::move(document), bytes});
+    size_t total = 0;
+    for (const auto& entry : _entries) total += entry.bytes;
+    while (_entries.size() > 3 || total > limit) {
+        total -= _entries.back().bytes;
+        _entries.pop_back();
+    }
+}
+
 static std::string prop(xmlNode* node, const char* key) {
     xmlChar* value = xmlGetProp(node, reinterpret_cast<const xmlChar*>(key));
     std::string text = value ? reinterpret_cast<const char*>(value) : "";
@@ -118,7 +148,7 @@ IDocument parseDocument(const std::string& content, const std::string& css, bool
             const bool heading = tag.size() == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6';
             const bool block = heading || tag == "p" || tag == "div" || tag == "li" || tag == "blockquote" || tag == "figcaption" || tag == "tr";
             if (block) { flush(); local.indent = tag == "p" ? 2 : 0; }
-            if (heading) { local.bold = true; local.scale = tag == "h1" ? 1.6f : 1.3f; local.leading = 1.3f; }
+            if (heading) { local.heading = true; local.bold = true; local.scale = tag == "h1" ? 1.3f : 1.15f; local.leading = 1.3f; }
             if (tag == "strong" || tag == "b" || tag == "th") local.bold = true;
             if (tag == "em" || tag == "i") local.italic = true;
             if (tag == "blockquote") { local.indent = 2; local.scale = .9f; }

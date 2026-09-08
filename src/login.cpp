@@ -4,6 +4,25 @@
 
 namespace weread {
 
+void reloadSessionCookies(CURL* curl, const std::string& path) {
+    // libcurl 7.69 on Switch consumes the file list after loading it.
+    // Reset and register the file on every request, including after renewal.
+    if (curl_easy_setopt(curl, CURLOPT_COOKIELIST, "ALL") != CURLE_OK ||
+        curl_easy_setopt(curl, CURLOPT_COOKIEFILE, nullptr) != CURLE_OK ||
+        curl_easy_setopt(curl, CURLOPT_COOKIEFILE, path.c_str()) != CURLE_OK ||
+        curl_easy_setopt(curl, CURLOPT_COOKIELIST, "RELOAD") != CURLE_OK)
+        throw std::runtime_error("无法加载登录凭据");
+}
+
+bool needsSessionRenewal(long status, const std::string& response) {
+    if (status == 401) return true;
+    if (status != 200) return false;
+    auto* body = json_loadb(response.data(), response.size(), JSON_REJECT_DUPLICATES, nullptr);
+    const auto code = json_integer_value(json_object_get(body, "errCode"));
+    json_decref(body);
+    return code == -2012 || code == -2010;
+}
+
 ILoginResult parseLogin(json_t* response) {
     if (!json_is_object(response)) throw std::runtime_error("登录响应格式无效");
     if (json_is_true(json_object_get(response, "succeed"))) {

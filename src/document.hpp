@@ -1,5 +1,7 @@
 #pragma once
 #include <map>
+#include <list>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -8,6 +10,7 @@ struct ITextStyle {
     float scale = 1, leading = 1.6f, indent = 0;
     bool bold = false, italic = false;
     int align = 0;
+    bool heading = false;
 };
 struct IRun { std::string text; ITextStyle style; };
 struct IBlock {
@@ -20,6 +23,16 @@ struct IDocument {
     std::vector<IBlock> blocks;
     std::map<std::string, std::string> images;
     std::string warning;
+};
+// ponytail: three recent chapters in memory; add disk caching only for offline reading.
+class DocumentCache {
+public:
+    std::shared_ptr<const IDocument> get(const std::string& key);
+    void put(const std::string& key, std::shared_ptr<const IDocument> document);
+    void clear() { _entries.clear(); }
+private:
+    struct IEntry { std::string key; std::shared_ptr<const IDocument> document; size_t bytes; };
+    std::list<IEntry> _entries;
 };
 IDocument parseDocument(const std::string& content, const std::string& css, bool html);
 std::string resourceName(const std::string& source);

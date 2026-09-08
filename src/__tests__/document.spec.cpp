@@ -7,9 +7,27 @@
 int main() {
     using namespace weread;
     const auto doc = parseDocument("<html><body><h1>标题</h1><p class='center'>中文<strong>加粗</strong><em>斜体</em></p><figure><img src='../images/a.png' alt='图一'><figcaption>图注</figcaption></figure><script>hidden</script></body></html>", ".center {text-align:center;text-indent:0} h1 {font-size:1.5em}", true);
+    DocumentCache cache;
+    auto cached = std::make_shared<IDocument>(doc);
+    cache.put("book:1", cached);
+    cache.put("book:2", cached);
+    cache.put("book:3", cached);
+    assert(cache.get("book:1") == cached);
+    cache.put("other:1", cached);
+    assert(!cache.get("book:2") && cache.get("other:1") == cached);
+    auto incomplete = std::make_shared<IDocument>(doc);
+    incomplete->warning = "image failed";
+    cache.put("book:4", incomplete);
+    assert(!cache.get("book:4"));
+    auto oversized = std::make_shared<IDocument>(doc);
+    oversized->images["large"] = std::string(49 * 1024 * 1024, 'x');
+    cache.put("large:1", oversized);
+    assert(!cache.get("large:1") && cache.get("book:1"));
+    cache.clear();
+    assert(!cache.get("book:1"));
     assert(doc.blocks.size() == 4);
     assert(resourceName("https://res.weread.qq.com/image.png?signature=test#figure") == "image.png");
-    assert(doc.blocks[0].runs[0].style.bold && doc.blocks[0].style.scale == 1.5f);
+    assert(doc.blocks[0].runs[0].style.bold && doc.blocks[0].runs[0].style.heading && doc.blocks[0].style.scale == 1.5f);
     assert(doc.blocks[1].style.align == 1 && doc.blocks[1].style.indent == 0);
     assert(doc.blocks[1].runs[1].style.bold && doc.blocks[1].runs[2].style.italic);
     assert(doc.blocks[2].image == "../images/a.png" && doc.blocks[2].alt == "图一");

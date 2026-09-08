@@ -10,12 +10,17 @@
 #include <ctime>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
 namespace weread {
 
-static constexpr const char* UserAgent = "SwitchWeRead/0.3.1";
+// ponytail: serialize authenticated requests across reading and reporting clients.
+// A shared cookie store with per-request snapshots can restore parallelism if needed.
+static std::recursive_mutex sessionMutex;
+
+static constexpr const char* UserAgent = "SwitchWeRead/0.5.2";
 
 static std::string stringField(json_t* object, const char* key) {
     const char* value = json_string_value(json_object_get(object, key));
@@ -39,8 +44,6 @@ static void checkError(json_t* value) {
 
 Client::Client(std::string cookiePath) : _curl(curl_easy_init()), _cookiePath(std::move(cookiePath)) {
     if (!_curl) throw std::runtime_error("网络初始化失败");
-    try { recoverFile(_cookiePath); } catch (...) { curl_easy_cleanup(_curl); throw; }
-    curl_easy_setopt(_curl, CURLOPT_COOKIEFILE, _cookiePath.c_str());
     curl_easy_setopt(_curl, CURLOPT_USERAGENT, UserAgent);
     curl_easy_setopt(_curl, CURLOPT_REFERER, "https://weread.qq.com/");
     curl_easy_setopt(_curl, CURLOPT_CONNECTTIMEOUT, 10L);
@@ -60,8 +63,13 @@ Client::Client(std::string cookiePath) : _curl(curl_easy_init()), _cookiePath(st
 Client::~Client() { curl_easy_cleanup(_curl); }
 void Client::cancel() { _cancelled = true; }
 
-std::string Client::request(const std::string& path, const std::string& body, bool post, bool longPoll, long timeout) {
+std::string Client::request(const std::string& path, const std::string& body, bool post, bool longPoll, long timeout, bool allowRenewal) {
+    std::lock_guard<std::recursive_mutex> lock(sessionMutex);
     if (_cancelled) throw std::runtime_error("请求已取消");
+    // Another Client may have renewed the session since this handle was created.
+    recoverFile(_cookiePath);
+    reloadSessionCookies(_curl, _cookiePath);
+    const auto before = cookies();
     const std::string url = "https://weread.qq.com" + path;
     std::string response;
     curl_slist* headers = nullptr;
@@ -83,10 +91,20 @@ std::string Client::request(const std::string& path, const std::string& body, bo
         return bytes;
     });
     const auto result = curl_easy_perform(_curl);
+    const auto after = cookies();
+    if (after != before) saveFile(_cookiePath, after);
     if (longPoll && result == CURLE_OPERATION_TIMEDOUT && response.empty()) return "{}";
     if (result != CURLE_OK) throw std::runtime_error(std::string("网络请求失败：") + curl_easy_strerror(result));
     long status = 0;
     curl_easy_getinfo(_curl, CURLINFO_RESPONSE_CODE, &status);
+    if (allowRenewal && before.find("\twr_rt\t") != std::string::npos && path.rfind("/web/", 0) == 0 && path != "/web/login/renewal" && needsSessionRenewal(status, response)) {
+        Json payload(json_pack("{s:s,s:b}", "rq", percentEncode(path).c_str(), "ql", 0), json_decref);
+        const auto renewed = request("/web/login/renewal", serialize(payload.get()), true, false, 15, false);
+        Json receipt(json_loadb(renewed.data(), renewed.size(), JSON_REJECT_DUPLICATES, nullptr), json_decref);
+        if (json_integer_value(json_object_get(receipt.get(), "succ")) != 1)
+            throw std::runtime_error("登录状态已失效，请重新扫码登录");
+        return request(path, body, post, longPoll, timeout, false);
+    }
     if (status < 200 || status >= 300) throw std::runtime_error("微信读书返回 HTTP " + std::to_string(status));
     return response;
 }
@@ -99,14 +117,19 @@ Json Client::jsonRequest(const std::string& path, const std::string& body, bool 
     return result;
 }
 
-void Client::saveCookies() {
+std::string Client::cookies() const {
     curl_slist* list = nullptr;
     if (curl_easy_getinfo(_curl, CURLINFO_COOKIELIST, &list) != CURLE_OK)
         throw std::runtime_error("无法保存登录状态");
     std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> cookies(list, curl_slist_free_all);
     std::string text = "# Netscape HTTP Cookie File\n";
     for (auto* item = list; item; item = item->next) text += std::string(item->data) + '\n';
-    saveFile(_cookiePath, text);
+    return text;
+}
+
+void Client::saveCookies() {
+    std::lock_guard<std::recursive_mutex> lock(sessionMutex);
+    saveFile(_cookiePath, cookies());
 }
 
 std::string Client::beginLogin() {
@@ -118,6 +141,7 @@ std::string Client::beginLogin() {
 }
 
 LoginState Client::pollLogin(const std::string& uid, const std::string& otp) {
+    std::lock_guard<std::recursive_mutex> lock(sessionMutex);
     if (!otp.empty() && (otp.size() != 4 || otp.find_first_not_of("0123456789") != std::string::npos))
         throw std::runtime_error("请输入四位数字验证码");
     auto response = jsonRequest("/api/auth/getLoginInfo?uid=" + percentEncode(uid) + "&otp=" + percentEncode(otp), "", false, true);
@@ -134,6 +158,7 @@ LoginState Client::pollLogin(const std::string& uid, const std::string& otp) {
 }
 
 void Client::logout() {
+    std::lock_guard<std::recursive_mutex> lock(sessionMutex);
     if (curl_easy_setopt(_curl, CURLOPT_COOKIELIST, "ALL") != CURLE_OK)
         throw std::runtime_error("退出登录失败");
     saveCookies();
@@ -171,6 +196,15 @@ std::vector<IBook> Client::shelf() {
     }
     updateShelfProgress(result, json_object_get(response.get(), "bookProgress"));
     return result;
+}
+
+std::vector<IHighlight> Client::highlights(const std::string& bookId) {
+    const auto referer = "https://weread.qq.com/web/reader/" + encodeId(bookId);
+    curl_easy_setopt(_curl, CURLOPT_REFERER, referer.c_str());
+    auto response = jsonRequest("/web/book/bookmarklist?bookId=" + percentEncode(bookId));
+    auto* items = json_object_get(response.get(), "updated");
+    if (!json_is_array(items)) throw std::runtime_error("云端划线格式无效");
+    return parseHighlights(items, false);
 }
 
 std::vector<IChapter> Client::chapters(const std::string& bookId) {
@@ -290,8 +324,13 @@ std::string Client::asset(const std::string& source, const std::atomic<bool>* ca
     std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
     if (!curl) throw std::runtime_error("图片网络初始化失败");
     std::string bytes;
-    // libcurl scopes cookies to their original domains; never copy them into redirect headers.
-    if (!cookiePath.empty()) curl_easy_setopt(curl.get(), CURLOPT_COOKIEFILE, cookiePath.c_str());
+    // Keep the cookie file stable through libcurl's lazy load and redirects.
+    std::unique_lock<std::recursive_mutex> sessionLock(sessionMutex, std::defer_lock);
+    if (!cookiePath.empty()) {
+        sessionLock.lock();
+        recoverFile(cookiePath);
+        curl_easy_setopt(curl.get(), CURLOPT_COOKIEFILE, cookiePath.c_str());
+    }
     curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, UserAgent);
     curl_easy_setopt(curl.get(), CURLOPT_REFERER, "https://weread.qq.com/");
     curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 5L);

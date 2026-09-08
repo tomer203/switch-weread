@@ -1,6 +1,7 @@
 #pragma once
 
 #include "login.hpp"
+#include "highlights.hpp"
 #include "document.hpp"
 
 #include <curl/curl.h>
@@ -38,6 +39,7 @@ public:
     void logout();
     void cancel();
     std::vector<IBook> shelf();
+    std::vector<IHighlight> highlights(const std::string& bookId);
     std::vector<IChapter> chapters(const std::string& bookId);
     IDocument chapter(const std::string& bookId, const IChapter& chapter);
     static std::string asset(const std::string& url, const std::atomic<bool>* cancel = nullptr, const std::string& cookiePath = "");
@@ -48,9 +50,10 @@ private:
     std::string _cookiePath;
     std::atomic<bool> _cancelled = false;
 
-    std::string request(const std::string& path, const std::string& body, bool post, bool longPoll = false, long timeout = 30);
+    std::string request(const std::string& path, const std::string& body, bool post, bool longPoll = false, long timeout = 30, bool allowRenewal = true);
     Json jsonRequest(const std::string& path, const std::string& body = "", bool post = false, bool longPoll = false);
     std::string piece(const std::string& bookId, int chapterUid, const char* suffix, int st, const std::string& ps);
+    std::string cookies() const;
     void saveCookies();
 };
 

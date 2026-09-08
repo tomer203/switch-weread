@@ -1,13 +1,20 @@
 #include "settings.hpp"
 #include <algorithm>
 #include <utility>
+#include <string>
 
 namespace weread {
 ISettings readSettings(json_t* root) {
     ISettings settings;
     auto* size = json_object_get(root, "fontSize");
     if (json_is_integer(size)) settings.fontSize = static_cast<int>(std::clamp<json_int_t>(json_integer_value(size), 24, 40));
-    for (const auto& item : {std::pair{"dark", &settings.dark}, {"serif", &settings.serif},
+    for (const auto& item : {std::pair{"font", &settings.font}, {"background", &settings.background}}) {
+        auto* value = json_object_get(root, item.first);
+        if (json_is_integer(value)) *item.second = static_cast<int>(std::clamp<json_int_t>(json_integer_value(value), 0, item.first == std::string("font") ? 2 : 3));
+    }
+    if (json_is_integer(json_object_get(root, "autoPageSeconds"))) settings.autoPageSeconds = static_cast<int>(std::clamp<json_int_t>(json_integer_value(json_object_get(root, "autoPageSeconds")), 0, 120));
+    if (json_is_integer(json_object_get(root, "speechSpeed"))) settings.speechSpeed = static_cast<int>(std::clamp<json_int_t>(json_integer_value(json_object_get(root, "speechSpeed")), 50, 200));
+    for (const auto& item : {std::pair{"dark", &settings.dark},
             {"showProgress", &settings.showProgress}, {"showClock", &settings.showClock},
             {"showBattery", &settings.showBattery}, {"showHelp", &settings.showHelp}}) {
         auto* value = json_object_get(root, item.first);
@@ -17,7 +24,12 @@ ISettings readSettings(json_t* root) {
 }
 void writeSettings(json_t* root, const ISettings& settings) {
     json_object_set_new(root, "fontSize", json_integer(settings.fontSize));
-    for (const auto& item : {std::pair{"dark", settings.dark}, {"serif", settings.serif},
+    json_object_set_new(root, "font", json_integer(settings.font));
+    json_object_set_new(root, "background", json_integer(settings.background));
+    json_object_del(root, "serif");
+    json_object_set_new(root, "autoPageSeconds", json_integer(settings.autoPageSeconds));
+    json_object_set_new(root, "speechSpeed", json_integer(settings.speechSpeed));
+    for (const auto& item : {std::pair{"dark", settings.dark},
             {"showProgress", settings.showProgress}, {"showClock", settings.showClock},
             {"showBattery", settings.showBattery}, {"showHelp", settings.showHelp}})
         json_object_set_new(root, item.first, json_boolean(item.second));

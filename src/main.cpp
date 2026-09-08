@@ -6,6 +6,7 @@
 #include "client.hpp"
 #include "reader.hpp"
 #include "reading.hpp"
+#include "voice.hpp"
 #include "shelf.hpp"
 #include "settings.hpp"
 #include "view.hpp"
@@ -26,12 +27,13 @@
 #include <string>
 #include <sys/stat.h>
 #include <vector>
+#include <tuple>
 
 namespace {
 
 constexpr const char* DataPath = "sdmc:/switch/switch-weread";
 constexpr int Width = 1280, Height = 720, ListSize = 7;
-enum class Screen { Login, Shelf, Chapters, Reader, Settings, Logout };
+enum class Screen { Login, Shelf, Chapters, Reader, Settings, Highlights, Logout };
 
 void showFatal(const char* message) {
     consoleInit(nullptr);
@@ -63,9 +65,10 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
     auto settings = readSettings(progress.get());
     int& fontSize = settings.fontSize;
     bool& dark = settings.dark;
-    auto openFont = [&](int size, bool serif = false) {
-        TTF_Font* font = serif ? TTF_OpenFont("romfs:/SourceHanSerifCN-Regular.otf", size) :
-            TTF_OpenFontRW(SDL_RWFromConstMem(fontData.address, fontData.size), 1, size);
+    auto openFont = [&](int size, int face = 0, bool heading = false) {
+        const char* path = heading ? "romfs:/SourceHanSansCN-Medium.otf" : face == 1 ?
+            "romfs:/SourceHanSerifCN-Regular.otf" : "romfs:/SourceHanSansCN-Regular.otf";
+        TTF_Font* font = face == 2 && !heading ? TTF_OpenFontRW(SDL_RWFromConstMem(fontData.address, fontData.size), 1, size) : TTF_OpenFont(path, size);
         if (!font) throw std::runtime_error(TTF_GetError());
         TTF_SetFontHinting(font, TTF_HINTING_LIGHT);
         TTF_SetFontKerning(font, 1);
@@ -73,18 +76,18 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
     };
     std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> bodyFont(openFont(fontSize), TTF_CloseFont);
     std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> labelFont(openFont(22), TTF_CloseFont);
-    std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> titleFont(openFont(36), TTF_CloseFont);
+    std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> titleFont(openFont(32, 0, true), TTF_CloseFont);
 
     std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> shelfFont(openFont(24), TTF_CloseFont);
     std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> smallFont(openFont(18), TTF_CloseFont);
-    std::map<std::pair<int,int>, std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)>> fonts;
+    std::map<std::tuple<int,int,bool>, std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)>> fonts;
     const FontLookup documentFont = [&](const ITextStyle& style) {
         const int size = static_cast<int>(fontSize * style.scale);
-        const int flags = (style.bold ? TTF_STYLE_BOLD : 0) | (style.italic ? TTF_STYLE_ITALIC : 0);
-        const auto key = std::make_pair(size, flags);
+        const int flags = (style.bold && !style.heading ? TTF_STYLE_BOLD : 0) | (style.italic ? TTF_STYLE_ITALIC : 0);
+        const auto key = std::make_tuple(size, flags, style.heading);
         auto it = fonts.find(key);
         if (it == fonts.end()) {
-            auto font = std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)>(openFont(size, settings.serif), TTF_CloseFont);
+            auto font = std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)>(openFont(size, settings.font, style.heading), TTF_CloseFont);
             TTF_SetFontStyle(font.get(), flags);
             it = fonts.emplace(key, std::move(font)).first;
         }
@@ -93,6 +96,14 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
     Client api(std::string(DataPath) + "/session.cookies");
     std::future<std::function<void()>> pending;
     ReadingTime readingTime;
+    AutoPageTimer autoPage;
+    SpeechPlayer speech;
+    IVoiceConfig voiceConfig;
+    bool narrating = false, narrationPaused = false;
+    std::string narratedPage;
+    std::vector<size_t> speechOffsets;
+    std::pair<size_t, size_t> speaking;
+    int64_t lastFrame = 0;
     std::future<void> reporting;
     std::shared_ptr<Client> reportClient;
     auto lastReport = Clock::now();
@@ -123,6 +134,16 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
     bool batteryAvailable = false;
     std::string message, loading, uid, otp;
     IDocument document;
+    std::vector<IHighlight> highlights, renderedHighlights;
+    std::string highlightStatus, highlightTarget;
+    size_t highlightSelection = 0, selectionAnchor = 0, selectionCursor = 0;
+    int highlightColor = 0;
+    bool selecting = false;
+    std::vector<std::pair<size_t, std::string>> selectionCharacters;
+    DocumentCache chapterCache;
+    std::shared_future<IDocument> prefetch;
+    std::shared_ptr<Client> prefetchClient;
+    std::string prefetchKey;
     std::vector<IBook> books;
     std::vector<IChapter> chapters;
     std::vector<IPage> pages;
@@ -155,8 +176,15 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         if (!pages.empty() && bookIndex < books.size() && chapterIndex < chapters.size()) {
             localRead[books[bookIndex].id] = std::time(nullptr);
             json_object_set_new(progress.get(), "lastBook", json_string(books[bookIndex].id.c_str()));
-            json_object_set_new(json_object_get(progress.get(), "books"), books[bookIndex].id.c_str(),
-                json_pack("{s:i,s:I,s:I}", "chapter", chapters[chapterIndex].uid, "offset", static_cast<json_int_t>(pages.at(page).offset), "readAt", static_cast<json_int_t>(localRead[books[bookIndex].id])));
+            auto* saved = json_object_get(json_object_get(progress.get(), "books"), books[bookIndex].id.c_str());
+            if (!json_is_object(saved)) {
+                saved = json_object();
+                json_object_set_new(json_object_get(progress.get(), "books"), books[bookIndex].id.c_str(), saved);
+            }
+            json_object_set_new(saved, "chapter", json_integer(chapters[chapterIndex].uid));
+            json_object_set_new(saved, "offset", json_integer(static_cast<json_int_t>(pages.at(page).offset)));
+            json_object_set_new(saved, "readAt", json_integer(localRead[books[bookIndex].id]));
+            writeHighlights(saved, highlights);
         }
         std::unique_ptr<char, decltype(&std::free)> serialized(json_dumps(progress.get(), JSON_COMPACT), std::free);
         if (!serialized) throw std::runtime_error("无法编码阅读位置");
@@ -174,6 +202,12 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         loading = label;
         message.clear();
         pending = std::async(std::launch::async, std::move(work));
+    };
+    const auto toggleNarration = [&] {
+        if (pages.empty() || (screen != Screen::Reader && settingsReturn != Screen::Reader)) throw std::runtime_error("请先打开书籍章节再开始听书");
+        if (!narrating) { voiceConfig = readVoiceConfig(std::string(DataPath) + "/credentials.json"); narrating = true; narrationPaused = false; narratedPage.clear(); }
+        else narrationPaused = !narrationPaused;
+        screen = Screen::Reader;
     };
     auto loadShelf = [&] {
         start("正在读取书架…", [&]() -> std::function<void()> {
@@ -214,23 +248,54 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
     auto openChapter = [&](size_t index, size_t offset) {
         const auto bookId = books.at(bookIndex).id;
         const auto chapterInfo = chapters.at(index);
+        const auto key = bookId + ":" + std::to_string(chapterInfo.uid);
+        const auto show = [&, index, offset](const IDocument& result) {
+            reflow(result, offset);
+            chapterIndex = chapterSelection = index;
+            screen = Screen::Reader;
+            selecting = false;
+            renderedHighlights = locateHighlights(document, highlights, chapters[index].uid);
+            if (!highlightTarget.empty()) {
+                const auto mark = std::find_if(renderedHighlights.begin(), renderedHighlights.end(), [&](const IHighlight& item) { return item.id == highlightTarget; });
+                if (mark != renderedHighlights.end()) page = documentPage(pages, mark->start);
+                highlightTarget.clear();
+            }
+            message = document.warning;
+            persist();
+        };
         *coverStop = true; requestedCovers.clear();
-        start("正在读取章节…", [&, bookId, chapterInfo, index, offset]() -> std::function<void()> {
-            auto result = api.chapter(bookId, chapterInfo);
-            return [&, result = std::move(result), index, offset] {
-                reflow(result, offset);
-                chapterIndex = chapterSelection = index;
-                screen = Screen::Reader;
-                message = document.warning;
-                persist();
+        if (const auto cached = chapterCache.get(key)) {
+            show(*cached);
+            return;
+        }
+        const auto queued = prefetchKey == key ? prefetch : std::shared_future<IDocument>{};
+        if (!queued.valid() && prefetchClient) prefetchClient->cancel();
+        start("正在读取章节…", [&, bookId, chapterInfo, key, show, queued]() -> std::function<void()> {
+            std::shared_ptr<IDocument> result;
+            if (queued.valid()) {
+                try { result = std::make_shared<IDocument>(queued.get()); }
+                catch (const std::exception&) { /* Foreground load retries failed prefetches. */ }
+            }
+            if (!result || !result->warning.empty()) result = std::make_shared<IDocument>(api.chapter(bookId, chapterInfo));
+            return [&, result, key, show] {
+                show(*result);
+                chapterCache.put(key, result);
             };
         });
     };
     auto openBook = [&] {
+        if (prefetchClient) prefetchClient->cancel();
         const auto bookId = books.at(bookIndex).id;
         start("正在读取目录…", [&, bookId]() -> std::function<void()> {
             auto result = api.chapters(bookId);
-            return [&, result = std::move(result), bookId] {
+            std::vector<IHighlight> marks;
+            std::string status;
+            try { marks = api.highlights(bookId); }
+            catch (const std::exception&) { status = "云端划线暂未同步，可按 X 重试"; }
+            return [&, result = std::move(result), marks = std::move(marks), status, bookId] {
+                highlights = parseHighlights(json_object_get(json_object_get(json_object_get(progress.get(), "books"), bookId.c_str()), "highlights"), true);
+                highlights.insert(highlights.end(), marks.begin(), marks.end());
+                highlightStatus = status; highlightSelection = 0; highlightTarget.clear();
                 chapters = result;
                 pages.clear();
                 chapterIndex = chapterSelection = 0;
@@ -331,10 +396,29 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 complete();
             } catch (const std::exception& error) {
                 message = error.what();
+                narrating = false; speech.stop(); settings.autoPageSeconds = 0;
                 loading.clear();
                 loginActive = false;
             }
             dirty = true;
+        }
+        if (prefetch.valid() && prefetch.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try {
+                if (!prefetchKey.empty()) chapterCache.put(prefetchKey, std::make_shared<IDocument>(prefetch.get()));
+            } catch (const std::exception&) { /* A speculative load must not interrupt reading. */ }
+            prefetch = {};
+        }
+        if (screen == Screen::Reader && !pending.valid() && !prefetch.valid() && chapterIndex + 1 < chapters.size()) {
+            const auto bookId = books.at(bookIndex).id;
+            const auto next = chapters.at(chapterIndex + 1);
+            const auto key = bookId + ":" + std::to_string(next.uid);
+            if (key != prefetchKey && !chapterCache.get(key)) {
+                prefetchKey = key;
+                prefetchClient = std::make_shared<Client>(std::string(DataPath) + "/session.cookies");
+                prefetch = std::async(std::launch::async, [client = prefetchClient, bookId, next] {
+                    return client->chapter(bookId, next);
+                }).share();
+            }
         }
         if (screen == Screen::Login && loginActive && !pending.valid()) {
             if (otp.empty() && Clock::now() >= loginDeadline) {
@@ -376,7 +460,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
             if (point.x >= 1090 && point.y < 88 && screen != Screen::Logout) {
                 buttons |= HidNpadButton_StickL;
             } else if (screen == Screen::Settings && point.y >= 154 && point.y < 616) {
-                settingSelection = std::min<size_t>((point.y - 154) / 66, 6);
+                settingSelection = settingSelection / 8 * 8 + std::min<size_t>((point.y - 154) / 57, settingSelection / 8 ? 2 : 7);
                 buttons |= HidNpadButton_A;
             } else if (screen == Screen::Login && needsOtp) {
                 buttons |= HidNpadButton_A;
@@ -399,25 +483,32 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         if (buttons && !pending.valid()) {
             dirty = true;
             try {
-                if (buttons & HidNpadButton_Y) { dark = !dark; persist(); }
+                if ((buttons & HidNpadButton_Y) && !selecting && screen != Screen::Highlights) { dark = !dark; persist(); }
                 if ((buttons & HidNpadButton_StickL) && screen != Screen::Logout) {
                     if (screen == Screen::Settings) screen = settingsReturn;
-                    else { persist(); message.clear(); settingsReturn = screen; screen = Screen::Settings; settingSelection = 0; }
+                    else { selecting = false; persist(); message.clear(); settingsReturn = screen; screen = Screen::Settings; settingSelection = 0; }
                     buttons = 0;
                 }
                 if (screen == Screen::Settings) {
                     if ((buttons & HidNpadButton_AnyUp) && settingSelection) --settingSelection;
-                    if ((buttons & HidNpadButton_AnyDown) && settingSelection < 6) ++settingSelection;
+                    if ((buttons & HidNpadButton_AnyDown) && settingSelection < 10) ++settingSelection;
                     if (buttons & HidNpadButton_B) { persist(); screen = settingsReturn; }
                     if (buttons & (HidNpadButton_A | HidNpadButton_AnyLeft | HidNpadButton_AnyRight)) {
                         const size_t offset = pages.empty() ? 0 : pages.at(page).offset;
-                        if (settingSelection == 0) settings.serif = !settings.serif;
+                        if (settingSelection == 0) settings.font = (settings.font + ((buttons & HidNpadButton_AnyLeft) ? 2 : 1)) % 3;
                         if (settingSelection == 1) fontSize = std::clamp(fontSize + ((buttons & HidNpadButton_AnyLeft) ? -2 : 2), 24, 40);
                         if (settingSelection == 2) settings.showProgress = !settings.showProgress;
                         if (settingSelection == 3) settings.showClock = !settings.showClock;
                         if (settingSelection == 4) settings.showBattery = !settings.showBattery;
                         if (settingSelection == 5) settings.showHelp = !settings.showHelp;
                         if (settingSelection == 6) dark = !dark;
+                        if (settingSelection == 7) settings.background = (settings.background + ((buttons & HidNpadButton_AnyLeft) ? 3 : 1)) % 4;
+                        if (settingSelection == 8) settings.autoPageSeconds = std::clamp(settings.autoPageSeconds + ((buttons & HidNpadButton_AnyLeft) ? -5 : 5), 0, 120);
+                        if (settingSelection == 9) toggleNarration();
+                        if (settingSelection == 10) {
+                            settings.speechSpeed = std::clamp(settings.speechSpeed + ((buttons & HidNpadButton_AnyLeft) ? -25 : 25), 50, 200);
+                            speech.stop(); narratedPage.clear();
+                        }
                         if (settingSelection <= 1) {
                             fonts.clear();
                             bodyFont.reset(openFont(fontSize));
@@ -457,6 +548,9 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                             try { reporting.get(); } catch (const std::exception&) {}
                         }
                         readingTime = ReadingTime{};
+                        if (prefetchClient) prefetchClient->cancel();
+                        prefetchKey.clear();
+                        chapterCache.clear();
                         start("正在退出登录…", [&]() -> std::function<void()> {
                             api.logout();
                             return [&] {
@@ -506,15 +600,71 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                             openChapter(chapterSelection, 0);
                         }
                     }
-                    if (buttons & HidNpadButton_B) {
-                        if (!pages.empty()) screen = Screen::Reader;
-                        else screen = Screen::Shelf;
-                    }
+                    if (buttons & HidNpadButton_B) { screen = Screen::Shelf; filterShelf(); }
+                    if ((buttons & HidNpadButton_Y) && !pages.empty()) screen = Screen::Reader;
                     if ((buttons & HidNpadButton_Minus) && screen == Screen::Chapters) {
                         pages.clear();
                         screen = Screen::Shelf;
                     }
+                } else if (screen == Screen::Highlights) {
+                    if ((buttons & HidNpadButton_AnyUp) && highlightSelection) --highlightSelection;
+                    if ((buttons & HidNpadButton_AnyDown) && highlightSelection + 1 < highlights.size()) ++highlightSelection;
+                    if (buttons & HidNpadButton_B) screen = Screen::Reader;
+                    if ((buttons & HidNpadButton_Y) && highlightSelection < highlights.size() && highlights[highlightSelection].local) {
+                        highlights.erase(highlights.begin() + highlightSelection);
+                        if (highlightSelection && highlightSelection == highlights.size()) --highlightSelection;
+                        renderedHighlights = locateHighlights(document, highlights, chapters[chapterIndex].uid);
+                        persist();
+                    }
+                    if ((buttons & HidNpadButton_A) && highlightSelection < highlights.size()) {
+                        const auto& mark = highlights[highlightSelection];
+                        const auto chapter = std::find_if(chapters.begin(), chapters.end(), [&](const IChapter& item) { return item.uid == mark.chapter; });
+                        if (chapter != chapters.end()) { highlightTarget = mark.id; openChapter(chapter - chapters.begin(), mark.local ? mark.start : 0); }
+                    }
+                    if (buttons & HidNpadButton_X) {
+                        const auto bookId = books[bookIndex].id;
+                        start("正在同步划线…", [&, bookId]() -> std::function<void()> {
+                            auto marks = api.highlights(bookId);
+                            return [&, marks = std::move(marks)] {
+                                highlights.erase(std::remove_if(highlights.begin(), highlights.end(), [](const IHighlight& item) { return !item.local; }), highlights.end());
+                                highlights.insert(highlights.end(), marks.begin(), marks.end());
+                                highlightSelection = 0; highlightStatus.clear();
+                                renderedHighlights = locateHighlights(document, highlights, chapters[chapterIndex].uid);
+                            };
+                        });
+                    }
+                } else if (screen == Screen::Reader && selecting) {
+                    if (buttons & HidNpadButton_B) selecting = false;
+                    if (buttons & (HidNpadButton_Left | HidNpadButton_L)) selectionCursor -= std::min(selectionCursor, size_t(buttons & HidNpadButton_L ? 10 : 1));
+                    if (buttons & (HidNpadButton_Right | HidNpadButton_R)) selectionCursor = std::min(selectionCharacters.size() - 1, selectionCursor + size_t(buttons & HidNpadButton_R ? 10 : 1));
+                    if (buttons & HidNpadButton_Y) selectionAnchor = selectionCursor;
+                    if (buttons & (HidNpadButton_ZL | HidNpadButton_ZR)) highlightColor = (highlightColor + ((buttons & HidNpadButton_ZL) ? 2 : 1)) % 3;
+                    if (buttons & HidNpadButton_A) {
+                        const auto first = std::min(selectionAnchor, selectionCursor), last = std::max(selectionAnchor, selectionCursor);
+                        IHighlight mark;
+                        mark.chapter = chapters[chapterIndex].uid; mark.local = true; mark.color = highlightColor;
+                        mark.start = selectionCharacters[first].first; mark.end = selectionCharacters[last].first + selectionCharacters[last].second.size();
+                        mark.id = "local:" + std::to_string(mark.chapter) + ":" + std::to_string(mark.start) + ":" + std::to_string(mark.end);
+                        for (size_t i = first; i <= last; ++i) mark.text += selectionCharacters[i].second;
+                        highlights.erase(std::remove_if(highlights.begin(), highlights.end(), [&](const IHighlight& item) { return item.id == mark.id; }), highlights.end());
+                        highlights.push_back(std::move(mark));
+                        renderedHighlights = locateHighlights(document, highlights, chapters[chapterIndex].uid);
+                        persist(); selecting = false;
+                    }
                 } else if (screen == Screen::Reader) {
+                    if (buttons & HidNpadButton_AnyUp) toggleNarration();
+                    if (buttons & HidNpadButton_AnyDown) { narrating = false; speech.stop(); narratedPage.clear(); }
+                    if (buttons & HidNpadButton_X) {
+                        selectionCharacters.clear();
+                        for (const auto& item : pages[page].items) for (size_t i = 0; i < item.text.size();) {
+                            const auto c = static_cast<unsigned char>(item.text[i]);
+                            const size_t n = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+                            selectionCharacters.emplace_back(item.offset + i, item.text.substr(i, n)); i += n;
+                        }
+                        selectionAnchor = selectionCursor = 0;
+                        selecting = !selectionCharacters.empty();
+                    }
+                    if (buttons & HidNpadButton_StickR) { screen = Screen::Highlights; highlightSelection = 0; }
                     const size_t pageCount = pages.size();
                     if (buttons & (HidNpadButton_AnyRight | HidNpadButton_R | HidNpadButton_A)) {
                         if (page + 1 < pageCount) { ++page; persist(); }
@@ -526,12 +676,17 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                         else if (chapterIndex) openChapter(chapterIndex - 1, std::numeric_limits<size_t>::max());
                     }
                     if (buttons & (HidNpadButton_ZL | HidNpadButton_ZR)) {
+                        if (narrating) {
+                            settings.speechSpeed = std::clamp(settings.speechSpeed + ((buttons & HidNpadButton_ZR) ? 25 : -25), 50, 200);
+                            speech.stop(); narratedPage.clear(); persist();
+                        } else {
                         const size_t offset = pages.empty() ? 0 : pages.at(page).offset;
                         fontSize = std::clamp(fontSize + ((buttons & HidNpadButton_ZR) ? 2 : -2), 24, 40);
                         fonts.clear();
                         bodyFont.reset(openFont(fontSize));
                         reflow(document, offset);
                         persist();
+                        }
                     }
                     if (buttons & HidNpadButton_B) screen = Screen::Chapters;
                     if (buttons & HidNpadButton_Minus) { pages.clear(); screen = Screen::Shelf; filterShelf(); }
@@ -539,8 +694,49 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
             } catch (const std::exception& error) { message = error.what(); }
         }
 
-        const bool reading = running && screen == Screen::Reader && !pending.valid() &&
-            !pages.empty() && appletGetFocusState() == AppletFocusState_InFocus;
+        const auto frameMs = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+        const bool focused = appletGetFocusState() == AppletFocusState_InFocus;
+        if (narrating && (!focused || (lastFrame && frameMs - lastFrame > 2000))) narrationPaused = true;
+        lastFrame = frameMs;
+        const bool readerActive = running && screen == Screen::Reader && !pending.valid() && !pages.empty() && focused && !selecting;
+        const auto pageKey = pages.empty() || books.empty() || chapters.empty() ? "" : books[bookIndex].id + ":" + std::to_string(chapters[chapterIndex].uid) + ":" + std::to_string(pages[page].offset) + ":" + std::to_string(fontSize);
+        const auto advance = [&] {
+            if (page + 1 < pages.size()) { ++page; persist(); dirty = true; }
+            else if (chapterIndex + 1 < chapters.size()) openChapter(chapterIndex + 1, 0);
+            else { narrating = false; speech.stop(); settings.autoPageSeconds = 0; persist(); message = "已到本书末尾"; dirty = true; }
+        };
+        try {
+            if (screen != Screen::Reader && screen != Screen::Settings) { narrating = false; speech.stop(); narratedPage.clear(); }
+            speech.pause(!readerActive || !narrating || narrationPaused || narratedPage != pageKey);
+            const bool wasSynthesizing = speech.busy();
+            speech.update();
+            if (wasSynthesizing != speech.busy()) dirty = true;
+            if (narrating && readerActive && !narrationPaused) {
+                if (narratedPage != pageKey) {
+                    const auto content = speechPage(pages[page]);
+                    if (content.text.empty()) advance();
+                    else if (speech.start(voiceConfig, content.text, settings.speechSpeed / 100., pageKey)) {
+                        speechOffsets = content.offsets; narratedPage = pageKey; dirty = true;
+                    }
+                } else if (speech.finished()) advance();
+                else if (speech.canPrefetch() && page + 1 < pages.size()) {
+                    const auto content = speechPage(pages[page + 1]);
+                    if (!content.text.empty()) {
+                        const auto nextKey = books[bookIndex].id + ":" + std::to_string(chapters[chapterIndex].uid) + ":" + std::to_string(pages[page + 1].offset) + ":" + std::to_string(fontSize);
+                        speech.prefetch(voiceConfig, content.text, settings.speechSpeed / 100., nextKey);
+                    }
+                }
+            }
+            std::pair<size_t, size_t> current;
+            if (narrating && narratedPage == pageKey) {
+                const auto range = speech.range();
+                if (range.first < range.second && range.second <= speechOffsets.size()) current = {speechOffsets[range.first], speechOffsets[range.second - 1] + 1};
+            }
+            if (current != speaking) { speaking = current; dirty = true; }
+
+            if (autoPage.tick(frameMs, settings.autoPageSeconds, readerActive && !narrating, buttons != 0 || touch.count > 0, pageKey)) advance();
+        } catch (const std::exception& error) { speech.stop(); narrating = false; message = error.what(); dirty = true; }
+        const bool reading = readerActive && !narrating;
         readingTime.tick(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(),
             reading ? books.at(bookIndex).id : "", reading, buttons != 0 || touch.count > 0);
         if (!reporting.valid() && (Clock::now() - lastReport >= std::chrono::seconds(30) || !reading)) {
@@ -556,12 +752,13 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
             lastStatusUpdate = Clock::now(); dirty = true;
         }
         if (dirty) {
-            const SDL_Color background = dark ? SDL_Color{23, 26, 29, 255} : SDL_Color{246, 243, 235, 255};
+            const SDL_Color papers[]{{246, 243, 235, 255}, {250, 250, 248, 255}, {222, 235, 222, 255}, {224, 230, 235, 255}};
+            const SDL_Color background = dark ? SDL_Color{23, 26, 29, 255} : papers[settings.background];
             const SDL_Color foreground = dark ? SDL_Color{231, 228, 218, 255} : SDL_Color{36, 47, 49, 255};
             const SDL_Color muted = dark ? SDL_Color{169, 177, 179, 255} : SDL_Color{88, 105, 107, 255};
             const SDL_Color selected = dark ? SDL_Color{45, 64, 65, 255} : SDL_Color{222, 232, 225, 255};
             fill({0, 0, Width, Height}, background);
-            const std::string title = screen == Screen::Settings ? "设置" : screen == Screen::Reader && !chapters.empty() ? chapters[chapterIndex].title :
+            const std::string title = screen == Screen::Settings ? "设置" : screen == Screen::Highlights ? "我的划线" : screen == Screen::Reader && !chapters.empty() ? chapters[chapterIndex].title :
                 screen == Screen::Chapters && !books.empty() ? books[bookIndex].title : "微信读书";
             draw(title, screen == Screen::Shelf ? 64 : 96, 40, titleFont.get(), foreground, 880);
             if (screen != Screen::Logout) draw(screen == Screen::Settings ? "返回" : "设置", 1120, 48, labelFont.get(), foreground, 96);
@@ -569,6 +766,9 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 std::string status;
                 if (settings.showClock) status = clockText;
                 if (settings.showBattery && batteryAvailable) status += (status.empty() ? "" : "    ") + std::string("电量 ") + std::to_string(battery) + "%";
+                if (narrating) status += narrationPaused ? "    AI 听书已暂停" : speech.waiting() ? "    AI 语音合成中" : "    AI 语音朗读";
+                if (narrating) status += " " + std::to_string(settings.speechSpeed / 100.).substr(0, 4) + "x";
+                else if (settings.autoPageSeconds) status += "    自动翻页 " + std::to_string(settings.autoPageSeconds) + "秒";
                 draw(status, 96, 94, smallFont.get(), muted, 700);
             }
 
@@ -588,26 +788,50 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
             } else if (screen == Screen::Settings) {
                 draw("阅读显示与字体，修改后自动保存", 96, 94, labelFont.get(), muted);
                 const std::vector<std::pair<std::string, std::string>> rows{
-                    {"正文字体", settings.serif ? "思源宋体" : "系统字体"}, {"字号", std::to_string(fontSize)},
+                    {"正文字体", settings.font == 0 ? "思源黑体" : settings.font == 1 ? "思源宋体" : "系统字体"}, {"字号", std::to_string(fontSize)},
                     {"显示阅读进度", settings.showProgress ? "开" : "关"}, {"显示当前时间", settings.showClock ? "开" : "关"},
                     {"显示剩余电量", settings.showBattery ? "开" : "关"}, {"显示阅读按键提示", settings.showHelp ? "开" : "关"},
-                    {"阅读主题", dark ? "夜间" : "日间"}};
-                for (size_t i = 0; i < rows.size(); ++i) {
-                    const int y = 154 + static_cast<int>(i) * 66;
-                    if (i == settingSelection) fill({80, y, 1120, 58}, selected);
+                    {"阅读主题", dark ? "夜间" : "日间"},
+                    {"日间背景", settings.background == 0 ? "纸白" : settings.background == 1 ? "素白" : settings.background == 2 ? "浅绿" : "雾蓝"},
+                    {"自动翻页间隔", settings.autoPageSeconds ? std::to_string(settings.autoPageSeconds) + " 秒" : "关闭"},
+                    {"MiniMax AI 听书", !narrating ? "开始" : narrationPaused ? "继续" : "暂停"},
+                    {"听书语速", std::to_string(settings.speechSpeed) + "%"}};
+                const auto firstSetting = settingSelection / 8 * 8;
+                for (size_t i = firstSetting; i < std::min(firstSetting + 8, rows.size()); ++i) {
+                    const int y = 154 + static_cast<int>(i - firstSetting) * 57;
+                    if (i == settingSelection) fill({80, y, 1120, 51}, selected);
                     draw(rows[i].first, 100, y + 10, labelFont.get(), foreground, 660);
                     draw(rows[i].second, 870, y + 10, labelFont.get(), foreground, 300);
                 }
                 help = "上下 选择    A/左右 修改    B 返回    按下左摇杆 返回";
+            } else if (screen == Screen::Highlights) {
+                draw(highlightStatus.empty() ? "Switch 划线保存在本机 · 微信划线来自云端" : highlightStatus, 96, 94, labelFont.get(), muted);
+                const auto first = highlightSelection / 5 * 5;
+                for (size_t i = first; i < std::min(first + 5, highlights.size()); ++i) {
+                    const int y = 158 + static_cast<int>(i - first) * 88;
+                    if (i == highlightSelection) fill({80, y, 1120, 80}, selected);
+                    std::string preview = highlights[i].text;
+                    if (preview.size() > 180) { size_t end = 180; while ((static_cast<unsigned char>(preview[end]) & 0xc0) == 0x80) --end; preview.resize(end); }
+                    draw(preview, 100, y + 4, labelFont.get(), foreground, 1060);
+                    draw(highlights[i].local ? "Switch 本机" : "微信读书", 100, y + 42, smallFont.get(), muted);
+                }
+                if (highlights.empty()) draw("暂无划线，阅读时按 X 选择文字", 96, 240, bodyFont.get(), muted);
+                help = "上下 选择  A 跳转  X 同步  Y 删除本机划线  B 返回";
             } else if (screen == Screen::Logout) {
                 draw("退出当前微信读书账号？", 96, 238, bodyFont.get(), foreground);
                 draw("这会清除本机登录凭据，阅读位置仍会保留。", 96, 310, labelFont.get(), muted);
                 help = "A 退出登录    B 取消    + 退出应用";
             } else if (screen == Screen::Reader) {
-                drawPage(renderer, pages.at(page), documentFont, foreground);
+                auto marks = renderedHighlights;
+                if (selecting) {
+                    const auto first = std::min(selectionAnchor, selectionCursor), last = std::max(selectionAnchor, selectionCursor);
+                    marks.push_back({"", "", 0, highlightColor, selectionCharacters[first].first,
+                        selectionCharacters[last].first + selectionCharacters[last].second.size(), true});
+                }
+                drawPage(renderer, pages.at(page), documentFont, foreground, marks, narrating ? speaking : std::pair<size_t, size_t>{});
                 if (settings.showProgress) draw(std::to_string(page + 1) + " / " + std::to_string(pages.size()),
                     1040, 94, labelFont.get(), muted, 160);
-                help = settings.showHelp ? "L/R 翻页  B 目录  - 书架  ZL/ZR 字号  Y 日夜  按左摇杆 设置  + 退出" : "";
+                help = selecting ? "左右 光标  L/R 快移  Y 起点  ZL/ZR 颜色  A 保存  B 取消" : settings.showHelp ? "L/R 翻页 ↑ 听书/暂停 ↓ 停止 X 划线 B 目录 ZL/ZR 字号/语速" : "";
             } else if (screen == Screen::Shelf) {
                 const auto sortName = order == ShelfOrder::Recent ? "最近阅读" : order == ShelfOrder::Title ? "书名" : "书架顺序";
                 draw(std::string(sortName) + " · " + std::to_string(visibleBooks.size()) + " 本" + (search.empty() ? "" : " · 搜索：" + search), 64, 104, labelFont.get(), muted, 624);
@@ -637,7 +861,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 }
                 if (!count) draw("这本书暂无可读取的目录。", 96, 240, bodyFont.get(), muted);
                 draw(std::to_string(count ? selection + 1 : 0) + " / " + std::to_string(count), 1060, 94, labelFont.get(), muted, 120);
-                help = "↑↓ 选择    A 读本章    L/R 翻列表    B 返回    - 书架    + 退出";
+                help = "↑↓ 选择    A 读本章    L/R 翻列表    B 书架    Y 继续阅读    + 退出";
             }
             if (screen == Screen::Shelf && message.empty() && shelfSelection < visibleBooks.size()) {
                 const auto& selectedBook = books[visibleBooks[shelfSelection]];
@@ -650,6 +874,8 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         }
         svcSleepThread(16000000);
     }
+    speech.stop();
+    if (prefetchClient) prefetchClient->cancel();
     *coverStop = true;
     if (coverLoad.valid()) { try { coverLoad.get(); } catch (const std::exception&) {} }
     readingTime.pause();

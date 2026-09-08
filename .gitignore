@@ -24,6 +24,7 @@ covers/
 *.pem
 *.key
 credentials.json
+credentials.json.*
 
 # Editor and OS metadata
 .DS_Store

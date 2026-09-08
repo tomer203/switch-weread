@@ -3,8 +3,9 @@
 
 namespace weread {
 struct ISettings {
-    int fontSize = 30;
-    bool dark = false, serif = true;
+    int fontSize = 30, font = 0, background = 0;
+    int autoPageSeconds = 0, speechSpeed = 100;
+    bool dark = false;
     bool showProgress = true, showClock = true, showBattery = true, showHelp = true;
 };
 ISettings readSettings(json_t* root);

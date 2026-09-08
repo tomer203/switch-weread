@@ -79,7 +79,7 @@ std::vector<IPage> layoutDocument(SDL_Renderer* renderer, const IDocument& doc, 
                 if (x + w > width && !line.empty()) flush();
                 if (!(x == 0 && part == " ")) {
                     if (!line.empty() && line.back().style.scale == run.style.scale &&
-                        line.back().style.bold == run.style.bold && line.back().style.italic == run.style.italic) {
+                        line.back().style.heading == run.style.heading && line.back().style.bold == run.style.bold && line.back().style.italic == run.style.italic) {
                         line.back().text += part; line.back().rect.w += w;
                     } else line.push_back({part, run.style, {x, 0, w, h}, {}, offset});
                     x += w; lineHeight = std::max(lineHeight, std::max(h, static_cast<int>(baseSize * run.style.scale * run.style.leading)));
@@ -96,8 +96,39 @@ size_t documentPage(const std::vector<IPage>& pages, size_t offset) {
     auto it = std::upper_bound(pages.begin(), pages.end(), offset, [](size_t value, const IPage& p) { return value < p.offset; });
     return it == pages.begin() ? 0 : static_cast<size_t>(it - pages.begin() - 1);
 }
-void drawPage(SDL_Renderer* renderer, const IPage& page, const FontLookup& font, SDL_Color color) {
+ISpeechPage speechPage(const IPage& page) {
+    ISpeechPage result;
     for (const auto& item : page.items) {
+        if (item.text.empty() || item.image) continue;
+        if (!result.offsets.empty() && item.offset > result.offsets.back() + 1) {
+            result.text += '\n'; result.offsets.push_back(item.offset - 1);
+        }
+        result.text += item.text;
+        for (size_t i = 0; i < item.text.size(); ++i) result.offsets.push_back(item.offset + i);
+    }
+    return result;
+}
+void drawPage(SDL_Renderer* renderer, const IPage& page, const FontLookup& font, SDL_Color color, const std::vector<IHighlight>& highlights, std::pair<size_t, size_t> speaking) {
+    for (const auto& item : page.items) {
+        if (!item.text.empty() && item.offset < speaking.second && item.offset + item.text.size() > speaking.first) {
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(renderer, 82, 165, 125, 90);
+            SDL_RenderFillRect(renderer, &item.rect);
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+        }
+        for (const auto& mark : highlights) {
+            const auto begin = std::max(item.offset, mark.start), end = std::min(item.offset + item.text.size(), mark.end);
+            if (begin >= end || item.text.empty()) continue;
+            int left = 0, width = 0, height = 0;
+            TTF_SizeUTF8(font(item.style), item.text.substr(0, begin - item.offset).c_str(), &left, &height);
+            TTF_SizeUTF8(font(item.style), item.text.substr(begin - item.offset, end - begin).c_str(), &width, &height);
+            const SDL_Color colors[]{{194, 142, 48, 255}, {69, 143, 157, 255}, {190, 104, 132, 255}};
+            const auto c = colors[std::clamp(mark.color, 0, 2)];
+            SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a);
+            const SDL_Rect line{item.rect.x + left, item.rect.y + item.rect.h - 2, width, 2};
+            SDL_RenderFillRect(renderer, &line);
+        }
+
         if (item.image) SDL_RenderCopy(renderer, item.image.get(), nullptr, &item.rect);
         else text(renderer, item.text, item.rect.x, item.rect.y, font(item.style), color, item.rect.w);
     }

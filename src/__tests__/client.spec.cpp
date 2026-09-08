@@ -26,6 +26,16 @@ int main() {
         assert(untrustedRejected);
         std::cout << "live: Tencent Cloud book cover decoded; lookalike host rejected\n";
         if (const char* cookies = std::getenv("WEREAD_TEST_COOKIES")) {
+            weread::Client first(cookies), second(cookies);
+            const auto shelf = first.shelf();
+            const auto marks = first.highlights("31733744");
+            std::cout << "live: cloud highlights endpoint parsed (" << marks.size() << " entries)\n";
+            assert(!shelf.empty());
+            assert(second.shelf().size() == shelf.size());
+            assert(first.shelf().size() == shelf.size());
+            weread::Client reopened(cookies);
+            assert(reopened.shelf().size() == shelf.size());
+            std::cout << "live: shared and reopened clients reuse persisted session successfully\n";
             const auto archive = weread::Client::asset("https://res.weread.qq.com/wrco/tar_31733744_4", nullptr, cookies);
             const auto images = weread::unpackImages(archive);
             assert(!images.empty());

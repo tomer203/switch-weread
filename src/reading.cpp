@@ -14,6 +14,15 @@
 
 namespace weread {
 
+bool AutoPageTimer::tick(int64_t now, int seconds, bool active, bool interaction, const std::string& page) {
+    const bool reset = !active || seconds <= 0 || interaction || _page != page || now < _last || now - _last > 2000;
+    _last = now; _page = page;
+    if (reset || !_deadline) { _deadline = active && seconds > 0 ? now + int64_t(seconds) * 1000 : 0; return false; }
+    if (now < _deadline) return false;
+    _deadline = now + int64_t(seconds) * 1000;
+    return true;
+}
+
 void ReadingTime::tick(int64_t now, const std::string& book, bool active, bool interaction) {
     const auto delta = now - _last;
     // A suspended or stalled render loop is not evidence of reading.
