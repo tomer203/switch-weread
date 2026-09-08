@@ -6,6 +6,16 @@
 
 namespace weread {
 
+class ListeningTimer {
+public:
+    void start(int64_t now, int minutes, const std::string& chapter);
+    bool expired(int64_t now, const std::string& chapter, bool chapterFinished = false) const;
+private:
+    int64_t _deadline = 0;
+    bool _chapterOnly = false;
+    std::string _chapter;
+};
+
 class AutoPageTimer {
 public:
     bool tick(int64_t now, int seconds, bool active, bool interaction, const std::string& page);

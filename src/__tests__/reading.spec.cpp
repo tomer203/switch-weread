@@ -6,6 +6,13 @@
 #include <stdexcept>
 
 int main() {
+    weread::ListeningTimer listeningTimer;
+    listeningTimer.start(1000, 15, "book:chapter");
+    assert(!listeningTimer.expired(900999, "book:chapter") && listeningTimer.expired(901000, "book:chapter"));
+    listeningTimer.start(0, -1, "book:chapter");
+    assert(!listeningTimer.expired(999999, "book:chapter"));
+    assert(listeningTimer.expired(1, "book:chapter", true) && listeningTimer.expired(1, "book:next"));
+    listeningTimer.start(0, 0, "book:chapter"); assert(!listeningTimer.expired(999999, "book:next", true));
     weread::AutoPageTimer timer;
     assert(!timer.tick(1000, 5, true, false, "page1"));
     for (int t = 2000; t < 6000; t += 1000) assert(!timer.tick(t, 5, true, false, "page1"));

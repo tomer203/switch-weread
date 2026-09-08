@@ -25,6 +25,21 @@ int main() {
     bool badCue = false;
     try { speechCues(R"([{"text_begin":0,"text_end":99,"time_begin":0,"time_end":500}])", "短句"); } catch (const std::runtime_error&) { badCue = true; }
     assert(badCue);
+    config.provider = "openai"; config.baseUrl = "https://voice.example/v1";
+    assert(!miniMaxVoice(config) && speechEndpoint(config) == "https://voice.example/v1/audio/speech");
+    body = json_loads(speechPayload(config, "hello", 1).c_str(), 0, nullptr);
+    assert(json_string_value(json_object_get(body, "input")) && !json_object_get(body, "text")); json_decref(body);
+    config.provider = "auto"; assert(!miniMaxVoice(config));
+    config.baseUrl = "https://minimax.cn.evil.example/v1"; assert(!miniMaxVoice(config));
+    config.baseUrl = "https://api.minimax.cn/v1"; assert(miniMaxVoice(config));
+    assert(retrySpeechAsWav(400, "unsupported response_format pcm"));
+    assert(!retrySpeechAsWav(401, "pcm") && !retrySpeechAsWav(429, "pcm") && !retrySpeechAsWav(500, "pcm"));
+    bool compressed = false; try { decodeVoiceAudio("ID3x", false); } catch (const std::runtime_error&) { compressed = true; } assert(compressed);
+    assert(decodeVoiceAudio(std::string(4, '\0'), false).size() == 4);
+    std::string wav = "RIFF";
+    const auto number = [&](unsigned v, int n) { for (int i=0;i<n;++i) wav += char((v >> (i*8)) & 255); };
+    number(40,4); wav += "WAVEfmt "; number(16,4); number(1,2); number(1,2); number(24000,4); number(48000,4); number(2,2); number(16,2); wav += "data"; number(4,4); number(0,4);
+    assert(decodeVoiceAudio(wav, true).size() == 4);
     SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
     {
         SpeechPlayer player; player.pause(true); player.play(std::string(4800, '\0'));
@@ -33,6 +48,15 @@ int main() {
         player.pause(false);
         for (int i=0; i<50 && !player.finished(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         assert(player.finished()); player.stop(); assert(!player.finished());
+    }
+    {
+        SpeechPlayer player;
+        ISpeechAudio audio{std::string(48000, '\0'), {{0, 500, 0, 3}, {500, 1000, 3, 6}}};
+        player.pause(true); player.play(std::move(audio)); player.setSpeed(2);
+        assert(player.appliedSpeed() == 1); // The queued sentence must not be interrupted.
+        player.pause(false);
+        for (int i=0;i<200 && !player.finished();++i) { player.update(); std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        assert(player.finished() && player.appliedSpeed() == 2);
     }
     SDL_Quit();
 }

@@ -20,7 +20,7 @@ namespace weread {
 // A shared cookie store with per-request snapshots can restore parallelism if needed.
 static std::recursive_mutex sessionMutex;
 
-static constexpr const char* UserAgent = "SwitchWeRead/0.5.2";
+static constexpr const char* UserAgent = "SwitchWeRead/0.5.3";
 
 static std::string stringField(json_t* object, const char* key) {
     const char* value = json_string_value(json_object_get(object, key));

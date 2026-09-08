@@ -11,7 +11,7 @@ BUILD := build/switch
 OUTPUT := dist/switch/switch-weread/switch-weread
 APP_TITLE := 微信读书 / Switch WeRead
 APP_AUTHOR := jikkai
-APP_VERSION := 0.5.2
+APP_VERSION := 0.5.3
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 PKG := $(PORTLIBS)/bin/aarch64-none-elf-pkg-config
 PACKAGES := SDL2_image SDL2_ttf sdl2 libcurl jansson libxml-2.0 libarchive
@@ -19,7 +19,7 @@ CFLAGS := $(ARCH) -O2 -g -Wall -Wextra -Werror -MMD -MP -D__SWITCH__ -Ivendor -I
 CXXFLAGS := $(CFLAGS) -std=c++17
 LDFLAGS := $(ARCH) -specs=$(LIBNX)/switch.specs -Wl,-Map,$(BUILD)/switch-weread.map
 LD := $(CXX)
-OFILES := $(addprefix $(BUILD)/,main.o voice.o highlights.o settings.o document.o shelf.o view.o reading.o login.o client.o protocol.o reader.o qrcodegen.o)
+OFILES := $(addprefix $(BUILD)/,main.o voice.o highlights.o settings.o document.o shelf.o view.o reading.o login.o client.o protocol.o reader.o qrcodegen.o sonic.o)
 LIBPATHS := -L$(LIBNX)/lib -L$(PORTLIBS)/lib
 LIBS := -Wl,--start-group $(shell $(PKG) --static --libs $(PACKAGES)) -lmbedcrypto -lnx -Wl,--end-group
 NROFLAGS := --icon=assets/icon.jpg --nacp=$(OUTPUT).nacp --romfsdir=romfs
@@ -37,6 +37,9 @@ $(BUILD) dist/switch/switch-weread:
 
 $(BUILD)/%.o: src/%.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/sonic.o: vendor/sonic.c vendor/sonic.h | $(BUILD)
+	$(CC) $(ARCH) -O2 -Ivendor -c $< -o $@
 
 $(BUILD)/qrcodegen.o: vendor/qrcodegen.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@

@@ -14,6 +14,14 @@
 
 namespace weread {
 
+void ListeningTimer::start(int64_t now, int minutes, const std::string& chapter) {
+    _deadline = minutes > 0 ? now + int64_t(minutes) * 60000 : 0;
+    _chapterOnly = minutes == -1; _chapter = chapter;
+}
+bool ListeningTimer::expired(int64_t now, const std::string& chapter, bool chapterFinished) const {
+    return (_deadline && now >= _deadline) || (_chapterOnly && (chapterFinished || chapter != _chapter));
+}
+
 bool AutoPageTimer::tick(int64_t now, int seconds, bool active, bool interaction, const std::string& page) {
     const bool reset = !active || seconds <= 0 || interaction || _page != page || now < _last || now - _last > 2000;
     _last = now; _page = page;

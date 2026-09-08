@@ -24,3 +24,7 @@
 应用链接 devkitPro 提供的 libnx、SDL2、SDL2_ttf、SDL2_image、libcurl、Jansson、libxml2、libarchive、mbedTLS 及其传递依赖。它们分别适用各自的许可证，不因本项目源码许可证而改变。
 
 发布包的 `licenses/devkitpro/` 收录实际构建 SDK 安装的许可文件；可结合 SDK 的 `dkp-pacman -Q` 查询包版本。SDK 镜像摘要见 Makefile。
+
+## Sonic
+
+语音本机变速使用 [Sonic](https://github.com/waywardgeek/sonic)，固定版本 `b93885dcb70aae50c6f76b0fe4e0868f029a077e`。Copyright 2010 Bill Cox，Apache-2.0；源码为 `vendor/sonic.c` 和 `vendor/sonic.h`，许可见 `vendor/sonic-LICENSE`，安装包内随附。

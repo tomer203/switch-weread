@@ -98,6 +98,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
     ReadingTime readingTime;
     AutoPageTimer autoPage;
     SpeechPlayer speech;
+    ListeningTimer listeningTimer;
     IVoiceConfig voiceConfig;
     bool narrating = false, narrationPaused = false;
     std::string narratedPage;
@@ -203,9 +204,14 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         message.clear();
         pending = std::async(std::launch::async, std::move(work));
     };
+    const auto resetListeningTimer = [&] {
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+        const auto chapter = books.empty() || chapters.empty() ? "" : books[bookIndex].id + ":" + std::to_string(chapters[chapterIndex].uid);
+        listeningTimer.start(now, settings.sleepMinutes, chapter);
+    };
     const auto toggleNarration = [&] {
         if (pages.empty() || (screen != Screen::Reader && settingsReturn != Screen::Reader)) throw std::runtime_error("请先打开书籍章节再开始听书");
-        if (!narrating) { voiceConfig = readVoiceConfig(std::string(DataPath) + "/credentials.json"); narrating = true; narrationPaused = false; narratedPage.clear(); }
+        if (!narrating) { voiceConfig = readVoiceConfig(std::string(DataPath) + "/credentials.json"); narrating = true; narrationPaused = false; narratedPage.clear(); resetListeningTimer(); }
         else narrationPaused = !narrationPaused;
         screen = Screen::Reader;
     };
@@ -460,7 +466,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
             if (point.x >= 1090 && point.y < 88 && screen != Screen::Logout) {
                 buttons |= HidNpadButton_StickL;
             } else if (screen == Screen::Settings && point.y >= 154 && point.y < 616) {
-                settingSelection = settingSelection / 8 * 8 + std::min<size_t>((point.y - 154) / 57, settingSelection / 8 ? 2 : 7);
+                settingSelection = settingSelection / 8 * 8 + std::min<size_t>((point.y - 154) / 57, settingSelection / 8 ? 3 : 7);
                 buttons |= HidNpadButton_A;
             } else if (screen == Screen::Login && needsOtp) {
                 buttons |= HidNpadButton_A;
@@ -491,7 +497,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 }
                 if (screen == Screen::Settings) {
                     if ((buttons & HidNpadButton_AnyUp) && settingSelection) --settingSelection;
-                    if ((buttons & HidNpadButton_AnyDown) && settingSelection < 10) ++settingSelection;
+                    if ((buttons & HidNpadButton_AnyDown) && settingSelection < 11) ++settingSelection;
                     if (buttons & HidNpadButton_B) { persist(); screen = settingsReturn; }
                     if (buttons & (HidNpadButton_A | HidNpadButton_AnyLeft | HidNpadButton_AnyRight)) {
                         const size_t offset = pages.empty() ? 0 : pages.at(page).offset;
@@ -507,7 +513,14 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                         if (settingSelection == 9) toggleNarration();
                         if (settingSelection == 10) {
                             settings.speechSpeed = std::clamp(settings.speechSpeed + ((buttons & HidNpadButton_AnyLeft) ? -25 : 25), 50, 200);
-                            speech.stop(); narratedPage.clear();
+                            speech.setSpeed(settings.speechSpeed / 100.);
+                        }
+                        if (settingSelection == 11) {
+                            const int values[]{0, 15, 30, 45, 60, 90, 120, -1};
+                            const auto found = std::find(std::begin(values), std::end(values), settings.sleepMinutes);
+                            const int index = found == std::end(values) ? 0 : int(found - std::begin(values));
+                            settings.sleepMinutes = values[(index + ((buttons & HidNpadButton_AnyLeft) ? 7 : 1)) % 8];
+                            resetListeningTimer();
                         }
                         if (settingSelection <= 1) {
                             fonts.clear();
@@ -678,7 +691,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                     if (buttons & (HidNpadButton_ZL | HidNpadButton_ZR)) {
                         if (narrating) {
                             settings.speechSpeed = std::clamp(settings.speechSpeed + ((buttons & HidNpadButton_ZR) ? 25 : -25), 50, 200);
-                            speech.stop(); narratedPage.clear(); persist();
+                            speech.setSpeed(settings.speechSpeed / 100.); persist();
                         } else {
                         const size_t offset = pages.empty() ? 0 : pages.at(page).offset;
                         fontSize = std::clamp(fontSize + ((buttons & HidNpadButton_ZR) ? 2 : -2), 24, 40);
@@ -700,7 +713,11 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         lastFrame = frameMs;
         const bool readerActive = running && screen == Screen::Reader && !pending.valid() && !pages.empty() && focused && !selecting;
         const auto pageKey = pages.empty() || books.empty() || chapters.empty() ? "" : books[bookIndex].id + ":" + std::to_string(chapters[chapterIndex].uid) + ":" + std::to_string(pages[page].offset) + ":" + std::to_string(fontSize);
+        const auto chapterKey = books.empty() || chapters.empty() ? "" : books[bookIndex].id + ":" + std::to_string(chapters[chapterIndex].uid);
+        const auto stopListening = [&] { narrating = false; speech.stop(); settings.autoPageSeconds = 0; message = "听书已按设定结束"; dirty = true; };
+        if (narrating && listeningTimer.expired(frameMs, chapterKey)) stopListening();
         const auto advance = [&] {
+            if (narrating && page + 1 >= pages.size() && listeningTimer.expired(frameMs, chapterKey, true)) { stopListening(); return; }
             if (page + 1 < pages.size()) { ++page; persist(); dirty = true; }
             else if (chapterIndex + 1 < chapters.size()) openChapter(chapterIndex + 1, 0);
             else { narrating = false; speech.stop(); settings.autoPageSeconds = 0; persist(); message = "已到本书末尾"; dirty = true; }
@@ -768,7 +785,8 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 if (settings.showBattery && batteryAvailable) status += (status.empty() ? "" : "    ") + std::string("电量 ") + std::to_string(battery) + "%";
                 if (narrating) status += narrationPaused ? "    AI 听书已暂停" : speech.waiting() ? "    AI 语音合成中" : "    AI 语音朗读";
                 if (narrating) status += " " + std::to_string(settings.speechSpeed / 100.).substr(0, 4) + "x";
-                else if (settings.autoPageSeconds) status += "    自动翻页 " + std::to_string(settings.autoPageSeconds) + "秒";
+                if (narrating && !speech.waiting() && !speech.hasTimings()) status += " 无同步字幕";
+                if (!narrating && settings.autoPageSeconds) status += "    自动翻页 " + std::to_string(settings.autoPageSeconds) + "秒";
                 draw(status, 96, 94, smallFont.get(), muted, 700);
             }
 
@@ -794,8 +812,9 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                     {"阅读主题", dark ? "夜间" : "日间"},
                     {"日间背景", settings.background == 0 ? "纸白" : settings.background == 1 ? "素白" : settings.background == 2 ? "浅绿" : "雾蓝"},
                     {"自动翻页间隔", settings.autoPageSeconds ? std::to_string(settings.autoPageSeconds) + " 秒" : "关闭"},
-                    {"MiniMax AI 听书", !narrating ? "开始" : narrationPaused ? "继续" : "暂停"},
-                    {"听书语速", std::to_string(settings.speechSpeed) + "%"}};
+                    {"AI 听书", !narrating ? "开始" : narrationPaused ? "继续" : "暂停"},
+                    {"听书语速", std::to_string(settings.speechSpeed) + "%"},
+                    {"听书结束", settings.sleepMinutes == -1 ? "听完本章" : settings.sleepMinutes ? std::to_string(settings.sleepMinutes) + " 分钟后" : "手动停止"}};
                 const auto firstSetting = settingSelection / 8 * 8;
                 for (size_t i = firstSetting; i < std::min(firstSetting + 8, rows.size()); ++i) {
                     const int y = 154 + static_cast<int>(i - firstSetting) * 57;

@@ -9,9 +9,10 @@ int main() {
     settings.fontSize = 38;
     settings.font = 1; settings.background = 2; settings.showProgress = false; settings.showClock = false;
     settings.showBattery = false; settings.showHelp = false;
-    settings.autoPageSeconds = 30; settings.speechSpeed = 125;
+    settings.sleepMinutes = -1; settings.autoPageSeconds = 30; settings.speechSpeed = 125;
     weread::writeSettings(root,settings);
     auto loaded = weread::readSettings(root);
+    assert(loaded.sleepMinutes == -1);
     assert(loaded.fontSize == 38 && loaded.autoPageSeconds == 30 && loaded.speechSpeed == 125);
     assert(loaded.font == 1 && loaded.background == 2 && !loaded.showProgress && !loaded.showClock && !loaded.showBattery && !loaded.showHelp);
     assert(json_integer_value(json_object_get(json_object_get(json_object_get(root,"books"),"book"),"offset")) == 42);

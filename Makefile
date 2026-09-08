@@ -2,7 +2,7 @@
 
 IMAGE := devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
 HOST_CXX ?= c++
-HOST_FLAGS := -std=c++17 -Wall -Wextra -Werror -g -Isrc
+HOST_FLAGS := -std=c++17 -Wall -Wextra -Werror -g -Isrc -Ivendor
 HOST_LIBS = $(shell pkg-config --cflags --libs libxml-2.0 jansson libcurl libarchive SDL2_image SDL2_ttf sdl2) -lmbedcrypto
 
 .PHONY: all docker check smoke package clean
@@ -15,8 +15,11 @@ docker:
 build/host:
 	mkdir -p $@
 
-check: | build/host
-	$(HOST_CXX) $(HOST_FLAGS) src/voice.cpp src/__tests__/voice.spec.cpp $(HOST_LIBS) -o build/host/voice.spec
+build/host/sonic.o: vendor/sonic.c vendor/sonic.h | build/host
+	$(CC) -O2 -Ivendor -c $< -o $@
+
+check: build/host/sonic.o | build/host
+	$(HOST_CXX) $(HOST_FLAGS) src/voice.cpp build/host/sonic.o src/__tests__/voice.spec.cpp $(HOST_LIBS) -o build/host/voice.spec
 	./build/host/voice.spec
 	$(HOST_CXX) $(HOST_FLAGS) src/highlights.cpp src/document.cpp src/__tests__/highlights.spec.cpp $(HOST_LIBS) -o build/host/highlights.spec
 	./build/host/highlights.spec
@@ -46,7 +49,7 @@ package:
 	test -s dist/licenses/devkitpro/packages.txt
 	cp README.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md credentials.example.json dist/
 	mkdir -p dist/licenses
-	cp vendor/weread-reference-LICENSE vendor/source-han-serif-LICENSE vendor/source-han-sans-LICENSE dist/licenses/
+	cp vendor/weread-reference-LICENSE vendor/source-han-serif-LICENSE vendor/source-han-sans-LICENSE vendor/sonic-LICENSE dist/licenses/
 	cp vendor/qrcodegen.h dist/licenses/qrcodegen-MIT.txt
 	mkdir -p build
 	cd dist && zip -q -r - switch/switch-weread/switch-weread.nro README.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md credentials.example.json licenses > ../build/switch-weread.zip

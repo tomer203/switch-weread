@@ -13,6 +13,7 @@ ISettings readSettings(json_t* root) {
         if (json_is_integer(value)) *item.second = static_cast<int>(std::clamp<json_int_t>(json_integer_value(value), 0, item.first == std::string("font") ? 2 : 3));
     }
     if (json_is_integer(json_object_get(root, "autoPageSeconds"))) settings.autoPageSeconds = static_cast<int>(std::clamp<json_int_t>(json_integer_value(json_object_get(root, "autoPageSeconds")), 0, 120));
+    if (json_is_integer(json_object_get(root, "sleepMinutes"))) settings.sleepMinutes = static_cast<int>(std::clamp<json_int_t>(json_integer_value(json_object_get(root, "sleepMinutes")), -1, 120));
     if (json_is_integer(json_object_get(root, "speechSpeed"))) settings.speechSpeed = static_cast<int>(std::clamp<json_int_t>(json_integer_value(json_object_get(root, "speechSpeed")), 50, 200));
     for (const auto& item : {std::pair{"dark", &settings.dark},
             {"showProgress", &settings.showProgress}, {"showClock", &settings.showClock},
@@ -28,6 +29,7 @@ void writeSettings(json_t* root, const ISettings& settings) {
     json_object_set_new(root, "background", json_integer(settings.background));
     json_object_del(root, "serif");
     json_object_set_new(root, "autoPageSeconds", json_integer(settings.autoPageSeconds));
+    json_object_set_new(root, "sleepMinutes", json_integer(settings.sleepMinutes));
     json_object_set_new(root, "speechSpeed", json_integer(settings.speechSpeed));
     for (const auto& item : {std::pair{"dark", settings.dark},
             {"showProgress", settings.showProgress}, {"showClock", settings.showClock},
