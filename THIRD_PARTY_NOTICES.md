@@ -13,6 +13,8 @@
 
 `romfs/SourceHanSansCN-Regular.otf` 与 `romfs/SourceHanSansCN-Medium.otf` 是 Adobe [思源黑体](https://github.com/adobe-fonts/source-han-sans)的简体中文字体，原样分发，适用 SIL Open Font License 1.1。完整许可保留于 `vendor/source-han-sans-LICENSE`，发布包中带同名副本。Regular 用于界面与正文，Medium 用于标题，避免模拟加粗。
 
+`romfs/LXGWWenKaiLite-Regular.ttf` 是 [霞鹜文楷 Lite](https://github.com/lxgw/LxgwWenKai-Lite)，用于原书指定的楷体，原样分发，SIL Open Font License 1.1。完整许可见 `vendor/lxgw-wenkai-lite-LICENSE`；字体 SHA-256 为 `f799a538a3355877e597a0ae04050e897932c9ae7689eb9227c2953c5dd549ea`，发布包随附许可。
+
 ## 应用图标
 
 `assets/icon.png` 来自微信读书官网公开的 [Apple Touch Icon](https://rescdn.qqmail.com/node/wr/wrpage/style/images/independent/appleTouchIcon/apple-touch-icon-152x152.png)，`assets/icon.jpg` 是为 NRO 打包转换的 256×256 JPEG。

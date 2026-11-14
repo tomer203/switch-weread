@@ -11,6 +11,9 @@ struct ITextStyle {
     bool bold = false, italic = false;
     int align = 0;
     bool heading = false;
+    int family = -1; // -1 follows the reader setting; 0 sans, 1 serif, 2 Kai.
+    float before = 0, after = .5f, shift = 0;
+    bool preformatted = false;
 };
 struct IRun { std::string text; ITextStyle style; };
 struct IBlock {
@@ -24,7 +27,7 @@ struct IDocument {
     std::map<std::string, std::string> images;
     std::string warning;
 };
-// ponytail: three recent chapters in memory; add disk caching only for offline reading.
+// Bounded hot cache, independent of the persistent offline library.
 class DocumentCache {
 public:
     std::shared_ptr<const IDocument> get(const std::string& key);

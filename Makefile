@@ -5,7 +5,7 @@ HOST_CXX ?= c++
 HOST_FLAGS := -std=c++17 -Wall -Wextra -Werror -g -Isrc -Ivendor
 HOST_LIBS = $(shell pkg-config --cflags --libs libxml-2.0 jansson libcurl libarchive SDL2_image SDL2_ttf sdl2) -lmbedcrypto
 
-.PHONY: all docker check smoke package clean
+.PHONY: all docker check smoke preview package clean
 all:
 	$(MAKE) -f switch.mk
 
@@ -31,7 +31,7 @@ check: build/host/sonic.o | build/host
 	./build/host/shelf.spec
 	$(HOST_CXX) $(HOST_FLAGS) src/view.cpp src/document.cpp src/reader.cpp src/__tests__/view.spec.cpp $(HOST_LIBS) -o build/host/view.spec
 	./build/host/view.spec
-	$(HOST_CXX) $(HOST_FLAGS) src/reading.cpp src/protocol.cpp src/__tests__/reading.spec.cpp $(HOST_LIBS) -o build/host/reading.spec
+	$(HOST_CXX) $(HOST_FLAGS) src/reading.cpp src/sync.cpp src/reader.cpp src/protocol.cpp src/__tests__/reading.spec.cpp $(HOST_LIBS) -o build/host/reading.spec
 	./build/host/reading.spec
 	$(HOST_CXX) $(HOST_FLAGS) src/login.cpp src/__tests__/login.spec.cpp $(shell pkg-config --cflags --libs jansson libcurl) -o build/host/login.spec
 	./build/host/login.spec
@@ -40,8 +40,17 @@ check: build/host/sonic.o | build/host
 	$(HOST_CXX) $(HOST_FLAGS) src/reader.cpp src/__tests__/reader.spec.cpp $(HOST_LIBS) -o build/host/reader.spec
 	./build/host/reader.spec
 
+	$(HOST_CXX) $(HOST_FLAGS) src/sync.cpp src/reader.cpp src/reading.cpp src/protocol.cpp src/__tests__/sync.spec.cpp $(HOST_LIBS) -o build/host/sync.spec
+	./build/host/sync.spec
+	$(HOST_CXX) $(HOST_FLAGS) src/downloads.cpp src/document.cpp src/reader.cpp src/protocol.cpp src/__tests__/downloads.spec.cpp $(HOST_LIBS) -o build/host/downloads.spec
+	./build/host/downloads.spec
+
+preview: | build/host
+	$(HOST_CXX) $(HOST_FLAGS) src/view.cpp src/document.cpp src/reader.cpp src/preview.cpp $(HOST_LIBS) -o build/host/preview
+	./build/host/preview build/preview
+
 smoke: | build/host
-	$(HOST_CXX) $(HOST_FLAGS) src/client.cpp src/highlights.cpp src/shelf.cpp src/document.cpp src/reading.cpp src/login.cpp src/protocol.cpp src/reader.cpp src/__tests__/client.spec.cpp $(HOST_LIBS) -o build/host/client.spec
+	$(HOST_CXX) $(HOST_FLAGS) src/client.cpp src/highlights.cpp src/shelf.cpp src/document.cpp src/reading.cpp src/sync.cpp src/login.cpp src/protocol.cpp src/reader.cpp src/__tests__/client.spec.cpp $(HOST_LIBS) -o build/host/client.spec
 	./build/host/client.spec
 
 package:
@@ -49,7 +58,7 @@ package:
 	test -s dist/licenses/devkitpro/packages.txt
 	cp README.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md credentials.example.json dist/
 	mkdir -p dist/licenses
-	cp vendor/weread-reference-LICENSE vendor/source-han-serif-LICENSE vendor/source-han-sans-LICENSE vendor/sonic-LICENSE dist/licenses/
+	cp vendor/weread-reference-LICENSE vendor/source-han-serif-LICENSE vendor/source-han-sans-LICENSE vendor/sonic-LICENSE vendor/lxgw-wenkai-lite-LICENSE dist/licenses/
 	cp vendor/qrcodegen.h dist/licenses/qrcodegen-MIT.txt
 	mkdir -p build
 	cd dist && zip -q -r - switch/switch-weread/switch-weread.nro README.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md credentials.example.json licenses > ../build/switch-weread.zip

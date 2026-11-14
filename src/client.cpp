@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -20,7 +21,7 @@ namespace weread {
 // A shared cookie store with per-request snapshots can restore parallelism if needed.
 static std::recursive_mutex sessionMutex;
 
-static constexpr const char* UserAgent = "SwitchWeRead/0.5.3";
+static constexpr const char* UserAgent = "SwitchWeRead/0.6.0";
 
 static std::string stringField(json_t* object, const char* key) {
     const char* value = json_string_value(json_object_get(object, key));
@@ -164,16 +165,37 @@ void Client::logout() {
     saveCookies();
 }
 
-void Client::reportTime(const std::string& bookId, int seconds) {
+std::string Client::accountId() {
+    std::lock_guard<std::recursive_mutex> lock(sessionMutex);
+    recoverFile(_cookiePath);
+    reloadSessionCookies(_curl, _cookiePath);
+    std::istringstream lines(cookies()); std::string line;
+    while (std::getline(lines, line)) {
+        const auto key = line.find("\twr_vid\t");
+        if (key != std::string::npos) {
+            const auto id = line.substr(key + 8);
+            if (!id.empty() && id.size() <= 64 && id.find_first_not_of("0123456789") == std::string::npos) return id;
+        }
+    }
+    return "";
+}
+std::string Client::readingProgress(const std::string& bookId) {
+    return serialize(jsonRequest("/web/book/getProgress?bookId=" + percentEncode(bookId)).get());
+}
+std::string Client::prepareReport(const std::string& bookId, const std::string& cloud, int seconds, int64_t timestamp, bool refresh) {
     const auto path = "/web/reader/" + encodeId(bookId);
-    const auto html = request(path, "", false, false, 10);
-    const auto cloud = request("/web/book/getProgress?bookId=" + percentEncode(bookId), "", false, false, 10);
-    const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    const auto payload = makeReadReport(html, cloud, bookId, seconds, timestamp, static_cast<int>(timestamp % 1000), UserAgent);
+    if (refresh) _readingToken.clear();
+    if (!_readingSessions.count(bookId)) {
+        if (_readingSessions.size() >= 3) _readingSessions.clear();
+        _readingSessions[bookId] = request(path, "", false, false, 10);
+    }
+    if (_readingToken.empty()) _readingToken = stringField(jsonRequest("/web/getConfig").get(), "token");
+    return makeReadReport(_readingSessions.at(bookId), cloud, bookId, seconds, timestamp, static_cast<int>(timestamp % 1000), UserAgent, _readingToken);
+}
+void Client::sendReport(const std::string& bookId, const std::string& payload) {
+    const auto path = "/web/reader/" + encodeId(bookId);
     const auto referer = "https://weread.qq.com" + path;
     curl_easy_setopt(_curl, CURLOPT_REFERER, referer.c_str());
-    // ponytail: send each interval once; an ambiguous timeout may lose seconds, never duplicate them.
     checkReadReceipt(request("/web/book/read", payload, true, false, 10));
 }
 
@@ -260,8 +282,12 @@ IDocument Client::chapter(const std::string& bookId, const IChapter& chapter) {
     const int chapterUid = chapter.uid;
     encodeId(bookId);
     if (chapterUid <= 0) throw std::runtime_error("章节标识无效");
-    auto info = jsonRequest("/web/book/info?bookId=" + percentEncode(bookId));
-    const auto format = stringField(info.get(), "format");
+    if (!_bookFormats.count(bookId)) {
+        const auto info = jsonRequest("/web/book/info?bookId=" + percentEncode(bookId));
+        if (_bookFormats.size() >= 16) _bookFormats.clear();
+        _bookFormats[bookId] = stringField(info.get(), "format");
+    }
+    const auto format = _bookFormats.at(bookId);
     const auto html = request("/web/reader/" + encodeId(bookId) + "k" + encodeId(std::to_string(chapterUid)), "", false);
     const std::string marker = "window.__INITIAL_STATE__=";
     const auto start = html.find(marker), end = html.find(";(function", start);

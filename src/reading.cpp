@@ -1,5 +1,6 @@
 #include "reading.hpp"
 #include "protocol.hpp"
+#include "sync.hpp"
 
 #include <jansson.h>
 #include <mbedtls/sha256.h>
@@ -44,13 +45,14 @@ void ReadingTime::tick(int64_t now, const std::string& book, bool active, bool i
 
 void ReadingTime::pause() { _active = false; }
 
-std::map<std::string, int> ReadingTime::take() {
-    std::map<std::string, int> result;
-    for (auto& [book, ms] : _milliseconds) {
-        const auto seconds = static_cast<int>(std::min<int64_t>(120, ms / 1000));
-        if (seconds) { result[book] = seconds; ms -= seconds * 1000; }
-    }
-    return result;
+void ReadingTime::checkpoint(ReadingLedger& ledger) {
+    ledger.add(_milliseconds);
+    _milliseconds.clear();
+}
+int64_t ReadingTime::pendingSeconds(const std::string& book) const {
+    int64_t millis = 0;
+    for (const auto& [id, value] : _milliseconds) if (book.empty() || book == id) millis += value;
+    return millis / 1000;
 }
 
 using OwnedJson = std::unique_ptr<json_t, decltype(&json_decref)>;
@@ -64,8 +66,8 @@ static std::string field(json_t* object, const char* key) {
 }
 
 std::string makeReadReport(const std::string& html, const std::string& remoteProgress, const std::string& bookId,
-        int seconds, int64_t timestampMs, int random, const std::string& userAgent) {
-    if (seconds <= 0 || seconds > 120 || timestampMs <= 0 || random < 0 || random > 999)
+        int seconds, int64_t timestampMs, int random, const std::string& userAgent, const std::string& readingToken) {
+    if (seconds <= 0 || seconds > 60 || timestampMs <= 0 || random < 0 || random > 999)
         throw std::runtime_error("阅读计时参数无效");
     const std::string marker = "window.__INITIAL_STATE__=";
     const auto start = html.find(marker);
@@ -77,7 +79,8 @@ std::string makeReadReport(const std::string& html, const std::string& remotePro
     auto* reader = json_object_get(state.get(), "reader");
     if (field(json_object_get(reader, "bookInfo"), "bookId") != bookId)
         throw std::runtime_error("阅读会话的书籍不匹配");
-    const auto token = field(reader, "token");
+    if (readingToken.empty() || readingToken.size() > 4096 || readingToken.find('\0') != std::string::npos)
+        throw std::runtime_error("未取得阅读时长上报凭据");
     const auto ps = field(reader, "psvts");
     const auto ct = timestampMs / 1000;
     auto* pcValue = json_object_get(reader, "pclts");
@@ -92,18 +95,17 @@ std::string makeReadReport(const std::string& html, const std::string& remotePro
     // Time-only sync: preserve the server's position. Native reflow offsets are not web offsets.
     for (const auto& [source, target] : std::map<std::string, std::string>{{"chapterIdx", "ci"}, {"chapterOffset", "co"}, {"progress", "pr"}}) {
         auto* value = json_object_get(progress, source.c_str());
-        if (value && (!json_is_number(value) || json_number_value(value) < 0 ||
-                json_number_value(value) > (target == "pr" ? 100 : 2147483647)))
+        if (!json_is_number(value) || json_number_value(value) < 0 ||
+                json_number_value(value) > (target == "pr" ? 100 : 2147483647))
             throw std::runtime_error("云端阅读位置无效");
-        if (value && json_is_real(value) && std::floor(json_real_value(value)) == json_real_value(value))
+        if (json_is_real(value) && std::floor(json_real_value(value)) == json_real_value(value))
             json_object_set_new(payload.get(), target.c_str(), json_integer(static_cast<json_int_t>(json_real_value(value))));
-        else if (value) json_object_set(payload.get(), target.c_str(), value);
-        else json_object_set_new(payload.get(), target.c_str(), json_integer(0));
+        else json_object_set(payload.get(), target.c_str(), value);
     }
     auto* chapter = json_object_get(progress, "chapterUid");
-    if (chapter && (!json_is_integer(chapter) || json_integer_value(chapter) < 0))
+    const auto chapterId = json_is_string(chapter) ? std::string(json_string_value(chapter)) : std::to_string(json_integer_value(chapter));
+    if (chapterId.empty() || chapterId == "0" || chapterId.size() > 32 || chapterId.find_first_not_of("0123456789") != std::string::npos)
         throw std::runtime_error("云端章节标识无效");
-    const auto chapterId = std::to_string(json_integer_value(chapter));
     const char* summary = json_string_value(json_object_get(progress, "summary"));
     json_object_set_new(payload.get(), "sm", json_string(summary ? summary : ""));
 
@@ -112,7 +114,7 @@ std::string makeReadReport(const std::string& html, const std::string& remotePro
     std::istringstream words(userAgent);
     std::string word, prefix;
     while (prefix.size() < 12 && words >> word) prefix += std::to_string(word.size() % 10);
-    const auto proof = std::to_string(timestampMs) + std::to_string(random) + token;
+    const auto proof = std::to_string(timestampMs) + std::to_string(random) + readingToken;
     unsigned char digest[32];
     if (mbedtls_sha256_ret(reinterpret_cast<const unsigned char*>(proof.data()), proof.size(), digest, 0))
         throw std::runtime_error("无法生成阅读会话签名");
@@ -146,11 +148,17 @@ void checkReadReceipt(const std::string& response) {
     auto* error = json_object_get(body.get(), "errCode");
     if (error && !json_is_integer(error)) throw std::runtime_error("时长上报响应无效");
     const auto code = json_integer_value(error);
-    if (code) throw std::runtime_error("阅读时长被拒绝 (" + std::to_string(code) + ")");
+    if (code) throw ReportRejected(static_cast<int>(code));
     auto* sync = json_object_get(body.get(), "synckey");
-    auto* success = json_object_get(body.get(), "succ");
-    if (success && json_integer_value(success) != 1) throw std::runtime_error("时长上报未成功");
-    if (json_integer_value(json_object_get(body.get(), "succ")) != 1 && !(json_is_integer(sync) && json_integer_value(sync) > 0))
+    bool accepted = false;
+    for (const char* key : {"succ", "success"}) {
+        auto* value = json_object_get(body.get(), key);
+        if (!value) continue;
+        if (json_is_false(value) || (json_is_integer(value) && json_integer_value(value) == 0)) throw ReportRejected(0);
+        if (!json_is_true(value) && !(json_is_integer(value) && json_integer_value(value) == 1)) throw std::runtime_error("时长上报响应无效");
+        accepted = true;
+    }
+    if (!accepted && !(json_is_integer(sync) && json_integer_value(sync) > 0))
         throw std::runtime_error("微信读书未确认时长上报");
 }
 

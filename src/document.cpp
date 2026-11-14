@@ -4,6 +4,7 @@
 #include <archive_entry.h>
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <functional>
 #include <memory>
 #include <regex>
@@ -54,6 +55,13 @@ static std::string trim(std::string s) {
 }
 static bool matches(xmlNode* node, const std::string& selector) {
     if (!node || node->type != XML_ELEMENT_NODE || selector.empty()) return false;
+    const auto child = selector.rfind('>');
+    if (child != std::string::npos) {
+        auto* parent = node->parent;
+        while (parent && parent->type != XML_ELEMENT_NODE) parent = parent->parent;
+        return matches(node, trim(selector.substr(child + 1))) && matches(parent, trim(selector.substr(0, child)));
+    }
+    if (selector.find_first_of("[:+~") != std::string::npos) return false;
     const auto space = selector.find_last_of(" \t");
     if (space != std::string::npos) {
         if (!matches(node, trim(selector.substr(space + 1)))) return false;
@@ -65,11 +73,16 @@ static bool matches(xmlNode* node, const std::string& selector) {
     const auto tag = selector.substr(0, split);
     if (!tag.empty() && tag != "*" && tag != reinterpret_cast<const char*>(node->name)) return false;
     if (split == std::string::npos) return true;
-    const auto value = selector.substr(split + 1);
-    if (selector[split] == '#') return prop(node, "id") == value;
-    return (" " + prop(node, "class") + " ").find(" " + value + " ") != std::string::npos;
+    for (size_t at = split; at != std::string::npos;) {
+        const auto end = selector.find_first_of(".#", at + 1);
+        const auto value = selector.substr(at + 1, end == std::string::npos ? end : end - at - 1);
+        if (selector[at] == '#' ? prop(node, "id") != value :
+                (" " + prop(node, "class") + " ").find(" " + value + " ") == std::string::npos) return false;
+        at = end;
+    }
+    return true;
 }
-static void applyStyle(const std::string& css, ITextStyle& s) {
+static void applyStyle(const std::string& css, ITextStyle& s, float inheritedScale) {
     std::istringstream declarations(css);
     std::string item;
     while (std::getline(declarations, item, ';')) {
@@ -78,24 +91,40 @@ static void applyStyle(const std::string& css, ITextStyle& s) {
         const auto key = trim(item.substr(0, colon)), value = trim(item.substr(colon + 1));
         if (key == "font-weight") s.bold = value == "bold" || value == "bolder" || value == "600" || value == "700" || value == "800";
         if (key == "font-style") s.italic = value == "italic" || value == "oblique";
+        if (key == "font-family") {
+            auto family = value;
+            std::transform(family.begin(), family.end(), family.begin(), [](unsigned char c) { return std::tolower(c); });
+            if (family.find("楷") != std::string::npos || family.find("仿宋") != std::string::npos || family.find("kaiti") != std::string::npos || family.find("kai ti") != std::string::npos || family.find("fangsong") != std::string::npos) s.family = 2;
+            else if (family.find("sans") != std::string::npos || family.find("黑") != std::string::npos) s.family = 0;
+            else if (family.find("serif") != std::string::npos || family.find("宋") != std::string::npos) s.family = 1;
+            else if (family == "initial") s.family = -1;
+        }
+        if (key == "vertical-align") s.shift = value == "super" ? -.35f : value == "sub" ? .2f : 0;
+        if (key == "white-space") s.preformatted = value == "pre" || value == "pre-wrap";
         if (key == "text-align") s.align = value == "center" ? 1 : value == "right" ? 2 : 0;
-        if (key == "font-size" || key == "line-height" || key == "text-indent") {
+        if (key == "font-size" || key == "line-height" || key == "text-indent" || key == "margin-top" || key == "margin-bottom") {
             try {
                 size_t used = 0; float n = std::stof(value, &used);
                 if (!std::isfinite(n)) continue;
                 const auto unit = value.substr(used);
                 if (key == "font-size") {
-                    if (unit == "%") n /= 100;
+                    if (unit == "%") n = n / 100 * inheritedScale;
                     else if (unit == "px" || unit == "pt") n /= unit == "px" ? 16.f : 12.f;
-                    else if (unit != "em" && unit != "rem") continue;
+                    else if (unit == "em") n *= inheritedScale;
+                    else if (unit != "rem") continue;
                     s.scale = std::clamp(n, .65f, 2.f);
                 } else if (key == "line-height") {
                     if (unit == "%") n /= 100;
                     else if (unit == "px") n /= 16;
                     s.leading = std::clamp(n, 1.1f, 2.f);
-                } else {
+                } else if (key == "text-indent") {
                     if (unit == "px") n /= 16;
                     s.indent = std::clamp(n, 0.f, 4.f);
+                } else {
+                    if (unit == "px") n /= 16;
+                    else if (unit == "%") n /= 100;
+                    else if (unit != "em" && unit != "rem" && n != 0) continue;
+                    (key == "margin-top" ? s.before : s.after) = std::clamp(n, 0.f, 4.f);
                 }
             } catch (const std::exception&) { /* Unsupported CSS units retain semantic typography. */ }
         }
@@ -122,23 +151,43 @@ IDocument parseDocument(const std::string& content, const std::string& css, bool
         std::istringstream selectors((*it)[1]); std::string selector;
         while (std::getline(selectors, selector, ',')) rules.emplace_back(trim(selector), (*it)[2]);
     }
+    const auto specificity = [](const std::string& selector) {
+        int score = 0; bool tag = true;
+        for (unsigned char c : selector) {
+            if (c == '#') { score += 100; tag = false; }
+            else if (c == '.') { score += 10; tag = false; }
+            else if (std::isspace(c) || c == '>') tag = true;
+            else if (tag && std::isalpha(c)) { ++score; tag = false; }
+        }
+        return score;
+    };
+    std::stable_sort(rules.begin(), rules.end(), [&](const auto& a, const auto& b) { return specificity(a.first) < specificity(b.first); });
     const std::regex hidden(R"(display\s*:\s*none)");
-    IBlock current; size_t offset = 0;
+    IBlock current; size_t offset = 0; bool hasBlockStyle = false;
     std::vector<std::string> footnotes;
     const auto flush = [&] {
         if (current.runs.empty() && current.image.empty()) return;
         current.offset = offset;
         for (const auto& run : current.runs) offset += run.text.size();
         offset += current.image.empty() ? 1 : 3;
-        result.blocks.push_back(std::move(current)); current = IBlock{};
+        result.blocks.push_back(std::move(current)); current = IBlock{}; hasBlockStyle = false;
     };
     std::function<void(xmlNode*, ITextStyle)> walk = [&](xmlNode* node, ITextStyle style) {
         for (; node; node = node->next) {
             if (node->type == XML_TEXT_NODE && node->content) {
                 std::string text = reinterpret_cast<const char*>(node->content);
-                for (char& c : text) if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+                if (!style.preformatted) {
+                    std::string collapsed;
+                    bool space = !current.runs.empty() && !current.runs.back().text.empty() && current.runs.back().text.back() == ' ';
+                    for (char c : text) {
+                        const bool whitespace = c == '\r' || c == '\n' || c == '\t' || c == ' ';
+                        if (!whitespace || !space) collapsed += whitespace ? ' ' : c;
+                        space = whitespace;
+                    }
+                    text = std::move(collapsed);
+                }
                 if (trim(text).empty() && current.runs.empty()) continue;
-                if (current.runs.empty()) current.style = style;
+                if (!hasBlockStyle) { current.style = style; hasBlockStyle = true; }
                 current.runs.push_back({text, style}); continue;
             }
             if (node->type != XML_ELEMENT_NODE) continue;
@@ -146,18 +195,21 @@ IDocument parseDocument(const std::string& content, const std::string& css, bool
             if (tag == "script" || tag == "style" || tag == "head") continue;
             auto local = style;
             const bool heading = tag.size() == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6';
-            const bool block = heading || tag == "p" || tag == "div" || tag == "li" || tag == "blockquote" || tag == "figcaption" || tag == "tr";
+            const bool block = heading || tag == "p" || tag == "div" || tag == "li" || tag == "blockquote" || tag == "figcaption" || tag == "tr" || tag == "pre";
             if (block) { flush(); local.indent = tag == "p" ? 2 : 0; }
             if (heading) { local.heading = true; local.bold = true; local.scale = tag == "h1" ? 1.3f : 1.15f; local.leading = 1.3f; }
             if (tag == "strong" || tag == "b" || tag == "th") local.bold = true;
             if (tag == "em" || tag == "i") local.italic = true;
+            if (tag == "sup" || tag == "sub") { local.scale *= .75f; local.shift = tag == "sup" ? -.35f : .2f; }
+            if (tag == "pre") { local.preformatted = true; local.indent = 0; }
             if (tag == "blockquote") { local.indent = 2; local.scale = .9f; }
             if (tag == "figcaption" || tag == "small") { local.scale = .8f; local.align = 1; }
             std::string declarations;
             for (const auto& [selector, values] : rules) if (matches(node, selector)) declarations += values + ";";
             declarations += prop(node, "style");
             if (std::regex_search(declarations, hidden)) continue;
-            applyStyle(declarations, local);
+            applyStyle(declarations, local, style.scale);
+            if (block) { current.style = local; hasBlockStyle = true; }
             if (tag == "img" && matches(node, ".qqreader-footnote")) {
                 const auto note = prop(node, "alt");
                 footnotes.push_back(note.empty() ? "注释内容未提供" : note);
@@ -169,7 +221,7 @@ IDocument parseDocument(const std::string& content, const std::string& css, bool
                 flush(); current.image = prop(node, tag == "img" ? "src" : "href");
                 if (current.image.empty()) current.image = prop(node, "xlink:href");
                 current.alt = prop(node, "alt"); current.style = local; flush();
-            } else if (tag == "br") flush();
+            } else if (tag == "br") { current.style.after = 0; flush(); style.indent = 0; style.before = 0; }
             else {
                 if (tag == "li") current.runs.push_back({"• ", local});
                 if ((tag == "td" || tag == "th") && !current.runs.empty()) current.runs.push_back({"  |  ", local});

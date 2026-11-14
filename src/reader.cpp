@@ -4,8 +4,10 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <fcntl.h>
 #include <stdexcept>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace weread {
 
@@ -47,12 +49,18 @@ void saveFile(const std::string& path, const std::string& content) {
     recoverFile(path);
     const auto temp = path + ".tmp";
     const auto backup = path + ".bak";
-    FILE* file = std::fopen(temp.c_str(), "wb");
-    if (!file) throw std::runtime_error("无法写入 SD 卡");
-    const bool written = std::fwrite(content.data(), 1, content.size(), file) == content.size();
-    const bool flushed = std::fflush(file) == 0;
-    const bool closed = std::fclose(file) == 0;
-    if (!written || !flushed || !closed) {
+    const int file = open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (file < 0) throw std::runtime_error("无法写入 SD 卡");
+    size_t offset = 0;
+    while (offset < content.size()) {
+        const auto count = write(file, content.data() + offset, content.size() - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        offset += static_cast<size_t>(count);
+    }
+    const bool synced = fsync(file) == 0;
+    const bool closed = close(file) == 0;
+    if (offset != content.size() || !synced || !closed) {
         std::remove(temp.c_str());
         throw std::runtime_error("保存失败，原有数据已保留");
     }
@@ -67,8 +75,9 @@ void saveFile(const std::string& path, const std::string& content) {
             throw std::runtime_error("保存中断，原数据保留在 .bak 文件中");
         throw std::runtime_error("保存失败，原有数据已保留");
     }
-    if (previous && std::remove(backup.c_str()) != 0)
-        throw std::runtime_error("新数据已保存，但旧备份无法删除");
+    // The append is already committed. Reporting failure here would replay reading time.
+    // Any leftover backup is removed before the next replacement.
+    if (previous) std::remove(backup.c_str());
 }
 
 }

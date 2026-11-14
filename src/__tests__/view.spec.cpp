@@ -49,6 +49,19 @@ int main(int argc, char** argv) {
         assert(nextPages.front().items.front().rect.w > smallChapter.front().items.front().rect.w);
         assert(nextPages.front().items.front().rect.h > smallChapter.front().items.front().rect.h);
         size=30;
+        const auto baseline = layoutDocument(renderer, parseDocument("<p>Normal <span style='font-size:0.7em'>small</span><sup>1</sup></p>", "", true), size, font);
+        const auto& aligned = baseline.front().items;
+        assert(aligned.size() == 3);
+        assert(aligned[0].rect.y + TTF_FontAscent(font(aligned[0].style)) == aligned[1].rect.y + TTF_FontAscent(font(aligned[1].style)));
+        assert(aligned[2].rect.y + TTF_FontAscent(font(aligned[2].style)) < aligned[0].rect.y + TTF_FontAscent(font(aligned[0].style)));
+        std::string cjk;
+        for (int i = 0; i < 100; ++i) cjk += "山川（远处），灯火。“河流”。";
+        const auto wrapped = layoutDocument(renderer, parseDocument("<p>" + cjk + "</p>", "", true), size, font);
+        for (const auto& p : wrapped) for (const auto& item : p.items) {
+            assert(item.rect.x >= 96 && item.rect.x + item.rect.w <= 1184);
+            const auto first = item.text.substr(0, 3), last = item.text.substr(item.text.size() - 3);
+            assert(first != "，" && first != "。" && first != "）" && first != "”" && last != "（" && last != "“");
+        }
         SDL_SetRenderDrawColor(renderer,246,243,235,255);SDL_RenderClear(renderer);
         drawPage(renderer,pages[0],font,{36,47,49,255});SDL_RenderPresent(renderer);
         if(argc>1) {

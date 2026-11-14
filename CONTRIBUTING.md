@@ -14,7 +14,7 @@ sudo apt-get install build-essential pkg-config libmbedtls-dev libxml2-dev \
 make check
 ```
 
-mbedTLS 3.x 的 API 不兼容当前实现。`make check` 不需要账号或网络；覆盖保存恢复、书架筛选与导航、图文解析分页、资源包边界、登录响应和计时协议。
+mbedTLS 3.x 的 API 不兼容当前实现。`make check` 不需要账号或网络；覆盖保存恢复、书架筛选与导航、图文解析分页、资源包边界、登录响应和计时协议，以及下载重启恢复、损坏章节、清理隔离、上报超时/部分计入/节流/令牌失效等回归。
 
 ```sh
 make smoke
@@ -29,11 +29,14 @@ make smoke
 | `make` | 本机 devkitPro 编译 Switch 应用 |
 | `make docker` | 固定 SDK 镜像编译 Switch 应用 |
 | `make check` | 主机离线测试 |
+| `make preview` | 使用实际 SDL 阅读/下载渲染器生成 1280×720 预览（原创示例文字，不访问账号） |
 | `make smoke` | 公开接口联网检查 |
 | `make package` | 打包现有 `.nro`、文档及许可 |
 | `make clean` | 删除 `build/` 与 `dist/` |
 
 编译使用 `-Wall -Wextra -Werror`。主机测试和交叉编译不能代替真机验证；涉及字体、手柄、触屏、休眠和内存的修改，请明确记录真机是否验证。
+
+`make preview` 输出 `build/preview/reader.png`、`reader-dark.png` 和 `downloads.png`。它是主机软件渲染预览，不是真机截图；与应用共用排版、阅读头部与下载列表绘制函数。
 
 ## 代码导航
 
@@ -41,6 +44,9 @@ make smoke
 - `src/main.cpp`：libnx 生命周期、界面状态、输入、异步加载和本机设置。
 - `src/client.cpp`：登录、书架、章节、图片请求和时长请求。
 - `src/login.cpp`、`src/protocol.cpp`、`src/reading.cpp`：响应校验、协议编码与计时。
+- `src/sync.cpp`：账号独立的持久时长队列、上报节流、云端回读确认与重试。
+- `src/downloads.cpp`：章节、样式、图片的校验保存、恢复及清理。
+- `src/preview.cpp`：离线界面预览入口。
 - `src/document.cpp`、`src/view.cpp`：图文解析、资源包读取、分页与 SDL 渲染。
 - `src/shelf.cpp`、`src/reader.cpp`：书架操作、标题换行与文件保存恢复。
 - `src/__tests__/`：与源文件一一对应的主机回归测试。
@@ -55,11 +61,11 @@ make smoke
 
 1. 更新 `switch.mk` 的 `APP_VERSION`，并同步 `src/client.cpp` 的 User-Agent 版本。
 2. 提交源码和工作流，推送到 GitHub 仓库。
-3. 创建与应用版本一致的 tag 并推送，例如当前版本：
+3. 创建与应用版本一致的 tag 并推送，例如：
 
 ```sh
-git tag -a v0.3.1 -m "Switch WeRead v0.3.1"
-git push origin v0.3.1
+git tag -a v0.6.0 -m "Switch WeRead v0.6.0"
+git push origin v0.6.0
 ```
 
 只有推送到 GitHub 才会触发流程，本地打 tag 不会。Tag 支持 `v0.4.0-rc.1` 等预发布格式，并自动标记为 prerelease；版本不匹配时会在编译前失败。

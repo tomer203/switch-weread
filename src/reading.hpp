@@ -5,6 +5,7 @@
 #include <string>
 
 namespace weread {
+class ReadingLedger;
 
 class ListeningTimer {
 public:
@@ -28,7 +29,8 @@ class ReadingTime {
 public:
     void tick(int64_t nowMs, const std::string& bookId, bool active, bool interaction);
     void pause();
-    std::map<std::string, int> take();
+    void checkpoint(ReadingLedger& ledger);
+    int64_t pendingSeconds(const std::string& book = "") const;
 private:
     int64_t _last = 0, _interaction = 0;
     bool _active = false;
@@ -37,7 +39,7 @@ private:
 };
 
 std::string makeReadReport(const std::string& html, const std::string& remoteProgress, const std::string& bookId,
-    int seconds, int64_t timestampMs, int random, const std::string& userAgent);
+    int seconds, int64_t timestampMs, int random, const std::string& userAgent, const std::string& readingToken);
 void checkReadReceipt(const std::string& response);
 
 }

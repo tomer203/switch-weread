@@ -16,6 +16,9 @@
 progress.json
 progress.json.*
 covers/
+offline-*/
+reading-*.json
+reading-*.json.*
 
 # Local credentials and environment configuration
 .env

@@ -1,6 +1,7 @@
 #pragma once
 #include "document.hpp"
 #include "client.hpp"
+#include "downloads.hpp"
 #include <SDL.h>
 #include <SDL_ttf.h>
 #include <functional>
@@ -25,4 +26,10 @@ size_t documentPage(const std::vector<IPage>& pages, size_t offset);
 void drawPage(SDL_Renderer* renderer, const IPage& page, const FontLookup& font, SDL_Color color, const std::vector<IHighlight>& highlights = {}, std::pair<size_t, size_t> speaking = {});
 void drawBook(SDL_Renderer* renderer, const IBook& book, const Texture& cover, SDL_Rect rect,
     bool selected, bool dark, TTF_Font* font, TTF_Font* small);
+enum class SyncState { Saved, Pending, Sending, Failed };
+void drawSync(SDL_Renderer* renderer, int x, int y, int64_t seconds, SyncState state, bool dark, TTF_Font* font);
+void drawReaderHeader(SDL_Renderer* renderer, const std::string& title, const std::string& status,
+    const std::string& page, int64_t seconds, SyncState state, bool dark, TTF_Font* heading, TTF_Font* label, TTF_Font* small);
+void drawDownloads(SDL_Renderer* renderer, const std::vector<IDownload>& books, size_t selection,
+    const std::string& active, bool dark, TTF_Font* heading, TTF_Font* label, TTF_Font* small);
 }

@@ -32,6 +32,17 @@ int main() {
     assert(doc.blocks[1].runs[1].style.bold && doc.blocks[1].runs[2].style.italic);
     assert(doc.blocks[2].image == "../images/a.png" && doc.blocks[2].alt == "图一");
     assert(doc.blocks[3].runs[0].text == "图注");
+    const auto styled = parseDocument("<div class='letter'><p id='opening'>  开头\n<em>斜体\t文字</em>  后文 <span style='font-size:80%'>小字</span></p><p>次段</p></div>",
+        ".letter {font-size:1.25em;font-family:KaiTi} #opening {text-indent:0;margin-bottom:1em} .letter > p {text-indent:1em} p {text-indent:3em}", true);
+    assert(styled.blocks.size() == 2 && styled.blocks[0].style.indent == 0 && styled.blocks[1].style.indent == 1);
+    assert(styled.blocks[0].runs[0].style.family == 2 && styled.blocks[0].style.after == 1);
+    assert(styled.blocks[0].runs[1].text == "斜体 文字" && styled.blocks[0].runs[1].style.italic);
+    assert(styled.blocks[0].runs.back().style.scale == 1); // 80% of inherited 1.25em, not of the reader default.
+    const auto inlineFirst = parseDocument("<p><span style='font-size:0.7em'>小字</span>正文<sup>1</sup><sub>2</sub></p>", "", true);
+    assert(inlineFirst.blocks[0].style.scale == 1 && inlineFirst.blocks[0].runs[0].style.scale == .7f);
+    assert(inlineFirst.blocks[0].runs[2].style.shift < 0 && inlineFirst.blocks[0].runs[3].style.shift > 0);
+    const auto poem = parseDocument("<pre>first  line\n  second line</pre>", "", true);
+    assert(poem.blocks[0].runs[0].text == "first  line\n  second line" && poem.blocks[0].style.preformatted);
     const auto annotated = parseDocument("<p>前文<img class='extra qqreader-footnote' src='../Images/note.png' alt='译者的说明'/>后文<img class='qqreader-footnote' src='../Images/note.png' alt='另一条说明'/></p><img src='map.jpg'/>", "", true);
     assert(annotated.blocks[0].runs.size() == 4);
     std::string paragraph;
