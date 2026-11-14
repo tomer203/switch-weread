@@ -9,16 +9,38 @@
 #include <stdexcept>
 
 namespace weread {
-Texture imageTexture(SDL_Renderer* renderer, const std::string& bytes) {
+TTF_Font* ReaderFonts::get(int baseSize, int defaultFace, const ITextStyle& style) {
+    const int size = static_cast<int>(baseSize * style.scale);
+    const int face = style.family < 0 ? defaultFace : style.family == 2 ? 3 : style.family;
+    const int flags = (style.bold && !style.heading && face != 0 ? TTF_STYLE_BOLD : 0) | (style.italic ? TTF_STYLE_ITALIC : 0);
+    const bool heading = style.heading || (style.bold && face == 0);
+    const auto key = std::make_tuple(size, flags, heading, face);
+    auto it = _fonts.find(key);
+    if (it == _fonts.end()) {
+        auto font = _open(size, face, heading);
+        if (!font) throw std::runtime_error(TTF_GetError());
+        TTF_SetFontStyle(font.get(), flags);
+        it = _fonts.emplace(key, std::move(font)).first;
+    }
+    return it->second.get();
+}
+static Texture chapterImage(SDL_Renderer* renderer, const std::string& bytes, int& width, int& height) {
     std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)> source(
         IMG_Load_RW(SDL_RWFromConstMem(bytes.data(), bytes.size()), 1), SDL_FreeSurface);
     if (!source || source->w <= 0 || source->h <= 0 || source->w > 8192 || source->h > 8192)
         return {};
     const auto scale = std::min({1.f, 1088.f / source->w, 1088.f / source->h});
+    width = std::max(1, static_cast<int>(source->w * scale)); height = std::max(1, static_cast<int>(source->h * scale));
+    if (!renderer) return {}; // Counting uses the same image dimensions without creating renderer-owned textures.
     std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)> resized(SDL_CreateRGBSurfaceWithFormat(0,
-        std::max(1, static_cast<int>(source->w * scale)), std::max(1, static_cast<int>(source->h * scale)), 32, SDL_PIXELFORMAT_RGBA32), SDL_FreeSurface);
-    if (!resized || SDL_BlitScaled(source.get(), nullptr, resized.get(), nullptr)) return {};
-    return Texture(SDL_CreateTextureFromSurface(renderer, resized.get()), SDL_DestroyTexture);
+        width, height, 32, SDL_PIXELFORMAT_RGBA32), SDL_FreeSurface);
+    if (!resized || SDL_BlitScaled(source.get(), nullptr, resized.get(), nullptr)) { width = height = 0; return {}; }
+    auto texture = Texture(SDL_CreateTextureFromSurface(renderer, resized.get()), SDL_DestroyTexture);
+    if (!texture) width = height = 0;
+    return texture;
+}
+Texture imageTexture(SDL_Renderer* renderer, const std::string& bytes) {
+    int width = 0, height = 0; return chapterImage(renderer, bytes, width, height);
 }
 static void text(SDL_Renderer* renderer, const std::string& value, int x, int y, TTF_Font* font, SDL_Color color, int maxWidth) {
     if (value.empty()) return;
@@ -29,7 +51,8 @@ static void text(SDL_Renderer* renderer, const std::string& value, int x, int y,
     SDL_Rect from{0, 0, std::min(maxWidth, surface->w), surface->h}, to{x, y, from.w, from.h};
     SDL_RenderCopy(renderer, texture.get(), &from, &to);
 }
-std::vector<IPage> layoutDocument(SDL_Renderer* renderer, const IDocument& doc, int baseSize, const FontLookup& font) {
+static std::vector<IPage> paginate(SDL_Renderer* renderer, const IDocument& doc, int baseSize, const FontLookup& font,
+        bool counting, const std::function<bool()>& cancelled) {
     constexpr int width = 1088, height = 456;
     std::vector<IPage> pages(1); int y = 0;
     std::map<std::pair<TTF_Font*, std::string>, std::pair<int, int>> widths;
@@ -46,16 +69,16 @@ std::vector<IPage> layoutDocument(SDL_Renderer* renderer, const IDocument& doc, 
         const auto c = static_cast<unsigned char>(value[at]);
         return value.substr(at, c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4);
     };
-    const auto nextPage = [&](size_t offset) { pages.push_back({{}, offset}); y = 0; };
+    const auto nextPage = [&](size_t offset) { if (counting) pages.back().items.clear(); pages.push_back({{}, offset}); y = 0; };
     for (const auto& block : doc.blocks) {
+        if (cancelled && cancelled()) throw std::runtime_error("分页已取消");
         y += static_cast<int>(block.style.before * baseSize);
         if (!block.image.empty()) {
             auto name = resourceName(block.image);
             auto found = doc.images.find(name);
             if (found == doc.images.end()) found = doc.images.find(name.substr(0, name.find_last_of('.')));
-            Texture image = found == doc.images.end() ? Texture{} : imageTexture(renderer, found->second);
             int w = 0, h = 0;
-            if (image) SDL_QueryTexture(image.get(), nullptr, nullptr, &w, &h);
+            Texture image = found == doc.images.end() ? Texture{} : chapterImage(renderer, found->second, w, h);
             if (w > 0 && h > 0) {
                 const auto scale = std::min({1.f, static_cast<float>(width) / w, static_cast<float>(height - 24) / h});
                 w = std::max(1, static_cast<int>(w * scale)); h = std::max(1, static_cast<int>(h * scale));
@@ -88,6 +111,7 @@ std::vector<IPage> layoutDocument(SDL_Renderer* renderer, const IDocument& doc, 
             const auto& run = block.runs[runIndex];
             TTF_Font* f = font(run.style); size_t at = 0, splitWordUntil = 0;
             while (at < run.text.size()) {
+                if (cancelled && cancelled()) throw std::runtime_error("分页已取消");
                 if (run.text[at] == '\n' || run.text[at] == '\r') {
                     if (line.empty()) y += static_cast<int>(baseSize * run.style.leading); else flush();
                     ++at; ++offset; continue;
@@ -138,6 +162,12 @@ std::vector<IPage> layoutDocument(SDL_Renderer* renderer, const IDocument& doc, 
     }
     if (pages.size() > 1 && pages.back().items.empty()) pages.pop_back();
     return pages;
+}
+std::vector<IPage> layoutDocument(SDL_Renderer* renderer, const IDocument& document, int baseSize, const FontLookup& font) {
+    return paginate(renderer, document, baseSize, font, false, {});
+}
+size_t countDocumentPages(const IDocument& document, int baseSize, const FontLookup& font, const std::function<bool()>& cancelled) {
+    return paginate(nullptr, document, baseSize, font, true, cancelled).size();
 }
 size_t documentPage(const std::vector<IPage>& pages, size_t offset) {
     auto it = std::upper_bound(pages.begin(), pages.end(), offset, [](size_t value, const IPage& p) { return value < p.offset; });
@@ -205,6 +235,19 @@ void drawBook(SDL_Renderer* renderer, const IBook& book, const Texture& cover, S
     for(size_t i=0;i<std::min<size_t>(2,title.size());++i)
         text(renderer,title[i].text + (i==1 && title.size()>2 ? "…" : ""),r.x+16,r.y+140+i*28,font,ink,r.w-32);
 }
+static std::string pendingLabel(int64_t seconds) {
+    return seconds <= 0 ? "" : seconds < 3600 ? std::to_string(seconds / 60) + ":" + (seconds % 60 < 10 ? "0" : "") + std::to_string(seconds % 60) :
+        std::to_string(seconds / 3600) + "h " + std::to_string(seconds % 3600 / 60) + "m";
+}
+IReaderStatusLayout readerStatusLayout(const std::string& page, int64_t seconds, TTF_Font* label, TTF_Font* small) {
+    int width = 0, pendingWidth = 0;
+    if (!page.empty() && TTF_SizeUTF8(label, page.c_str(), &width, nullptr)) throw std::runtime_error(TTF_GetError());
+    const auto pending = pendingLabel(seconds);
+    if (!pending.empty() && TTF_SizeUTF8(small, pending.c_str(), &pendingWidth, nullptr)) throw std::runtime_error(TTF_GetError());
+    width = std::min(300, width); pendingWidth = std::min(145, pendingWidth);
+    const int syncWidth = pending.empty() ? 20 : 30 + pendingWidth;
+    return {{1184 - width, 88, width, 48}, {1184 - width - (width ? 24 : 0) - syncWidth, 88, syncWidth, 48}};
+}
 void drawSync(SDL_Renderer* renderer, int x, int y, int64_t seconds, SyncState state, bool dark, TTF_Font* font) {
     const SDL_Color ink = state == SyncState::Failed ? SDL_Color{186,85,63,255} : dark ? SDL_Color{169,195,178,255} : SDL_Color{70,112,89,255};
     SDL_SetRenderDrawColor(renderer, ink.r, ink.g, ink.b, 255);
@@ -225,8 +268,7 @@ void drawSync(SDL_Renderer* renderer, int x, int y, int64_t seconds, SyncState s
         SDL_RenderDrawLine(renderer, x + 5, y + 3, x - 4, y + 3); SDL_RenderDrawLine(renderer, x - 4, y + 3, x - 1, y + 6);
     }
     if (seconds) {
-        const auto value = seconds < 3600 ? std::to_string(seconds / 60) + ":" + (seconds % 60 < 10 ? "0" : "") + std::to_string(seconds % 60) : std::to_string(seconds / 3600) + "h " + std::to_string(seconds % 3600 / 60) + "m";
-        text(renderer, value, x + 20, y - TTF_FontHeight(font) / 2, font, ink, 145);
+        text(renderer, pendingLabel(seconds), x + 20, y - TTF_FontHeight(font) / 2, font, ink, 145);
     }
 }
 void drawReaderHeader(SDL_Renderer* renderer, const std::string& title, const std::string& status,
@@ -235,9 +277,10 @@ void drawReaderHeader(SDL_Renderer* renderer, const std::string& title, const st
     const SDL_Color muted = dark ? SDL_Color{169,177,179,255} : SDL_Color{88,105,107,255};
     text(renderer, title, 96, 40, heading, ink, 910);
     text(renderer, "设置", 1120, 48, label, ink, 96);
-    text(renderer, status, 96, 94, small, muted, 688);
-    drawSync(renderer, 824, 108, seconds, state, dark, small);
-    text(renderer, page, 1040, 94, label, muted, 144);
+    const auto layout = readerStatusLayout(page, seconds, label, small);
+    text(renderer, status, 96, 94, small, muted, layout.sync.x - 128);
+    drawSync(renderer, layout.sync.x + 10, 108, seconds, state, dark, small);
+    text(renderer, page, layout.progress.x, 94, label, muted, layout.progress.w);
 }
 void drawDownloads(SDL_Renderer* renderer, const std::vector<IDownload>& books, size_t selection,
         const std::string& active, bool dark, TTF_Font* heading, TTF_Font* label, TTF_Font* small) {

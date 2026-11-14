@@ -29,6 +29,14 @@ int main(int argc, char** argv) {
         assert(SDL_SaveBMP_RW(img,rw,0)==0);bytes.resize(SDL_RWtell(rw));SDL_FreeRW(rw);SDL_FreeSurface(img);
         doc.images["image.bmp"]=bytes;
         auto pages=layoutDocument(renderer,doc,size,font);assert(pages.size()>=2);
+        for (int value : {24,30,40}) {
+            size = value;
+            assert(countDocumentPages(doc, size, font, [] { return false; }) == layoutDocument(renderer, doc, size, font).size());
+        }
+        size = 30;
+        bool cancelled = false;
+        try { countDocumentPages(doc, size, font, [] { return true; }); } catch (const std::runtime_error&) { cancelled = true; }
+        assert(cancelled);
         bool image=false,bold=false;
         for(const auto& p:pages) for(const auto& item:p.items) {
             assert(item.rect.x>=96 && item.rect.x+item.rect.w<=1184 && item.rect.y>=146 && item.rect.y+item.rect.h<=602);
@@ -78,6 +86,21 @@ int main(int argc, char** argv) {
         for(size_t i=0;i<books.size();++i)drawBook(renderer,books[i],{}, {64+static_cast<int>(i%4)*288,168+static_cast<int>(i/4)*224,272,212},i==0,false,font({.8f}),font({.6f}));
         SDL_RenderPresent(renderer);
         if(argc>1)assert(IMG_SavePNG(canvas,(std::string(argv[1])+"-shelf.png").c_str())==0);
+        auto* label = font({22.f / 30}); auto* small = font({.6f});
+        for (const auto& value : {"4%", "87%", "113 / 298", "9999 / 10000"}) {
+            const auto status = readerStatusLayout(value, 42, label, small);
+            assert(status.sync.x + status.sync.w < status.progress.x);
+            SDL_SetRenderDrawColor(renderer,255,255,255,255); SDL_RenderClear(renderer);
+            drawReaderHeader(renderer, "", "", value, 42, SyncState::Pending, false, font({1.f}), label, small);
+            SDL_RenderPresent(renderer);
+            int rightmost = -1;
+            for (int y = 94; y < 132; ++y) for (int x = status.progress.x; x < 1200; ++x) {
+                const auto pixel = reinterpret_cast<Uint32*>(static_cast<Uint8*>(canvas->pixels) + y * canvas->pitch)[x];
+                Uint8 r,g,b,a; SDL_GetRGBA(pixel, canvas->format, &r,&g,&b,&a);
+                if (r < 230 && g < 230 && b < 230) rightmost = std::max(rightmost, x);
+            }
+            assert(rightmost >= 1180 && rightmost < 1184); // Visible glyphs stay aligned to the reading column's right edge.
+        }
     }
     for(auto& [key,f]:fonts){(void)key;TTF_CloseFont(f);}
     SDL_DestroyRenderer(renderer);SDL_FreeSurface(canvas);TTF_Quit();SDL_Quit();

@@ -101,7 +101,8 @@ void DownloadStore::begin(const IBook& book, const std::vector<IChapter>& chapte
     Json entries(json_array(), json_decref);
     for (const auto& chapter : chapters) {
         if (chapter.uid <= 0) throw std::runtime_error("下载章节标识无效");
-        json_array_append_new(entries.get(), json_pack("{s:i,s:s,s:s}", "uid", chapter.uid, "title", chapter.title.c_str(), "resources", chapter.resources.c_str()));
+        json_array_append_new(entries.get(), json_pack("{s:i,s:s,s:s,s:I}", "uid", chapter.uid, "title", chapter.title.c_str(), "resources", chapter.resources.c_str(),
+            "wordCount", json_int_t(std::max<int64_t>(1, chapter.wordCount))));
     }
     json_object_set_new(manifest.get(), "chapters", entries.release());
     if (!json_is_object(json_object_get(manifest.get(), "sizes"))) json_object_set_new(manifest.get(), "sizes", json_object());
@@ -123,7 +124,7 @@ std::vector<IChapter> DownloadStore::chapters(const std::string& book) const {
     for (size_t i = 0; i < json_array_size(items); ++i) {
         auto* item = json_array_get(items, i); const auto uid = json_integer_value(json_object_get(item, "uid"));
         if (uid <= 0 || uid > 2147483647) throw std::runtime_error("下载目录损坏");
-        result.push_back({static_cast<int>(uid), string(item, "title"), string(item, "resources")});
+        result.push_back({static_cast<int>(uid), string(item, "title"), string(item, "resources"), std::max<json_int_t>(1, json_integer_value(json_object_get(item, "wordCount")))});
     }
     return result;
 }
@@ -217,5 +218,45 @@ void DownloadStore::erase(const std::string& book) {
         if (std::remove((path + "/" + name).c_str())) throw std::runtime_error("下载文件删除失败");
     }
     dir.reset(); if (rmdir(path.c_str())) throw std::runtime_error("下载目录删除失败");
+}
+std::string DownloadStore::pageIndexKey(const std::string& book, const std::vector<IChapter>& catalog, const std::string& layout) const {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    const auto saved = chapters(book);
+    if (catalog.empty() || saved.size() != catalog.size()) return "";
+    auto manifest = parse(read(directory(book) + "/manifest.json", 4 * 1024 * 1024));
+    std::string identity = layout;
+    for (size_t i = 0; i < catalog.size(); ++i) {
+        if (saved[i].uid != catalog[i].uid) return "";
+        const auto id = std::to_string(catalog[i].uid), path = directory(book) + "/" + id + ".chapter";
+        recoverFile(path); struct stat info{};
+        if (stat(path.c_str(), &info) || info.st_size <= 39 || info.st_size != json_integer_value(json_object_get(json_object_get(manifest.get(), "sizes"), id.c_str()))) return "";
+        std::ifstream input(path, std::ios::binary); char header[39];
+        if (!input.read(header, sizeof(header)) || std::string(header, 6) != "SWRD1\n" || header[38] != '\n') return "";
+        identity += ":" + id + ":" + std::string(header + 6, 32);
+    }
+    return md5(identity);
+}
+std::vector<size_t> DownloadStore::pageCounts(const std::string& book, const std::string& key, size_t count) const {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    try {
+        auto index = parse(read(directory(book) + "/pages.json", 4 * 1024 * 1024));
+        auto* values = json_object_get(index.get(), "counts");
+        if (key.empty() || string(index.get(), "key") != key || !json_is_array(values) || json_array_size(values) != count) return {};
+        std::vector<size_t> result;
+        for (size_t i = 0; i < count; ++i) {
+            auto* value = json_array_get(values, i);
+            if (!json_is_integer(value) || json_integer_value(value) <= 0 || json_integer_value(value) > 1000000) return {};
+            result.push_back(static_cast<size_t>(json_integer_value(value)));
+        }
+        return result;
+    } catch (const std::exception&) { return {}; } // Rebuild an expendable index from downloaded chapters.
+}
+void DownloadStore::savePageCounts(const std::string& book, const std::string& key, const std::vector<size_t>& counts) {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    if (key.empty() || counts.empty() || std::any_of(counts.begin(), counts.end(), [](size_t n) { return !n || n > 1000000; }))
+        throw std::runtime_error("全书页数无效");
+    Json index(json_pack("{s:s,s:[]}", "key", key.c_str(), "counts"), json_decref);
+    for (auto count : counts) json_array_append_new(json_object_get(index.get(), "counts"), json_integer(count));
+    saveFile(directory(book) + "/pages.json", encode(index.get()));
 }
 }

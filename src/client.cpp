@@ -21,7 +21,7 @@ namespace weread {
 // A shared cookie store with per-request snapshots can restore parallelism if needed.
 static std::recursive_mutex sessionMutex;
 
-static constexpr const char* UserAgent = "SwitchWeRead/0.6.0";
+static constexpr const char* UserAgent = "SwitchWeRead/0.6.1";
 
 static std::string stringField(json_t* object, const char* key) {
     const char* value = json_string_value(json_object_get(object, key));
@@ -246,7 +246,8 @@ std::vector<IChapter> Client::chapters(const std::string& bookId) {
             const auto uid = json_integer_value(json_object_get(chapter, "chapterUid"));
             if (uid <= 0 || uid > std::numeric_limits<int>::max()) throw std::runtime_error("章节标识无效");
             const char* resources = json_string_value(json_object_get(chapter, "tar"));
-            result.push_back({static_cast<int>(uid), stringField(chapter, "title"), resources ? resources : ""});
+            result.push_back({static_cast<int>(uid), stringField(chapter, "title"), resources ? resources : "",
+                std::max<json_int_t>(1, json_integer_value(json_object_get(chapter, "wordCount")))});
         }
         return result;
     }

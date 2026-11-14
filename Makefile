@@ -45,8 +45,11 @@ check: build/host/sonic.o | build/host
 	$(HOST_CXX) $(HOST_FLAGS) src/downloads.cpp src/document.cpp src/reader.cpp src/protocol.cpp src/__tests__/downloads.spec.cpp $(HOST_LIBS) -o build/host/downloads.spec
 	./build/host/downloads.spec
 
+	$(HOST_CXX) $(HOST_FLAGS) src/pagination.cpp src/downloads.cpp src/document.cpp src/reader.cpp src/protocol.cpp src/__tests__/pagination.spec.cpp $(HOST_LIBS) -o build/host/pagination.spec
+	./build/host/pagination.spec
+
 preview: | build/host
-	$(HOST_CXX) $(HOST_FLAGS) src/view.cpp src/document.cpp src/reader.cpp src/preview.cpp $(HOST_LIBS) -o build/host/preview
+	$(HOST_CXX) $(HOST_FLAGS) src/view.cpp src/document.cpp src/reader.cpp src/downloads.cpp src/protocol.cpp src/pagination.cpp src/preview.cpp $(HOST_LIBS) -o build/host/preview
 	./build/host/preview build/preview
 
 smoke: | build/host

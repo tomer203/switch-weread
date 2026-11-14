@@ -8,6 +8,7 @@
 #include "reading.hpp"
 #include "sync.hpp"
 #include "downloads.hpp"
+#include "pagination.hpp"
 #include "voice.hpp"
 #include "shelf.hpp"
 #include "settings.hpp"
@@ -35,6 +36,7 @@ namespace {
 
 constexpr const char* DataPath = "sdmc:/switch/switch-weread";
 constexpr int Width = 1280, Height = 720, ListSize = 7;
+constexpr const char* PendingPageNumbers = "完整下载并计算全书页数后显示，当前显示百分比";
 enum class Screen { Login, Shelf, Chapters, Reader, Downloads, DeleteDownload, Settings, Highlights, Logout };
 
 void showFatal(const char* message) {
@@ -67,7 +69,14 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
     auto settings = readSettings(progress.get());
     int& fontSize = settings.fontSize;
     bool& dark = settings.dark;
-    auto openFont = [&](int size, int face = 0, bool heading = false) {
+    auto fontMutex = std::make_shared<std::mutex>();
+    const auto closeFont = [fontMutex](TTF_Font* font) {
+        std::lock_guard<std::mutex> lock(*fontMutex); TTF_CloseFont(font);
+    };
+    // Each worker owns its faces; serialize creation/destruction of the shared FreeType library.
+    // https://freetype.org/freetype2/docs/reference/ft2-face_creation.html#ft_face
+    const auto openFont = [fontMutex, fontData](int size, int face = 0, bool heading = false) {
+        std::lock_guard<std::mutex> lock(*fontMutex);
         const char* path = face == 3 ? "romfs:/LXGWWenKaiLite-Regular.ttf" : heading ? "romfs:/SourceHanSansCN-Medium.otf" : face == 1 ?
             "romfs:/SourceHanSerifCN-Regular.otf" : "romfs:/SourceHanSansCN-Regular.otf";
         TTF_Font* font = face == 2 && !heading ? TTF_OpenFontRW(SDL_RWFromConstMem(fontData.address, fontData.size), 1, size) : TTF_OpenFont(path, size);
@@ -76,26 +85,14 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         TTF_SetFontKerning(font, 1);
         return font;
     };
-    std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> bodyFont(openFont(fontSize), TTF_CloseFont);
-    std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> labelFont(openFont(22), TTF_CloseFont);
-    std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> titleFont(openFont(32, 0, true), TTF_CloseFont);
-
-    std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> shelfFont(openFont(24), TTF_CloseFont);
-    std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> smallFont(openFont(18), TTF_CloseFont);
-    std::map<std::tuple<int,int,bool,int>, std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)>> fonts;
-    const FontLookup documentFont = [&](const ITextStyle& style) {
-        const int size = static_cast<int>(fontSize * style.scale);
-        const int face = style.family < 0 ? settings.font : style.family == 2 ? 3 : style.family;
-        const int flags = (style.bold && !style.heading && face != 0 ? TTF_STYLE_BOLD : 0) | (style.italic ? TTF_STYLE_ITALIC : 0);
-        const auto key = std::make_tuple(size, flags, style.heading || (style.bold && face == 0), face);
-        auto it = fonts.find(key);
-        if (it == fonts.end()) {
-            auto font = std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)>(openFont(size, face, style.heading || (style.bold && face == 0)), TTF_CloseFont);
-            TTF_SetFontStyle(font.get(), flags);
-            it = fonts.emplace(key, std::move(font)).first;
-        }
-        return it->second.get();
+    using OwnedFont = std::unique_ptr<TTF_Font, decltype(closeFont)>;
+    OwnedFont bodyFont(openFont(fontSize), closeFont), labelFont(openFont(22), closeFont),
+        titleFont(openFont(32, 0, true), closeFont), shelfFont(openFont(24), closeFont), smallFont(openFont(18), closeFont);
+    const FontOpener fontOpener = [openFont, closeFont](int size, int face, bool heading) {
+        return std::shared_ptr<TTF_Font>(openFont(size, face, heading), closeFont);
     };
+    ReaderFonts fonts(fontOpener);
+    const FontLookup documentFont = [&](const ITextStyle& style) { return fonts.get(fontSize, settings.font, style); };
     Client api(std::string(DataPath) + "/session.cookies");
     std::shared_ptr<ReadingLedger> ledger;
     std::shared_ptr<DownloadStore> offline;
@@ -180,6 +177,11 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
     std::vector<IBook> books;
     std::vector<IChapter> chapters;
     std::vector<IPage> pages;
+    std::vector<size_t> bookPageCounts;
+    std::future<std::vector<size_t>> pagination;
+    auto paginationCancel = std::make_shared<std::atomic<bool>>(false);
+    std::string paginationContext, paginationTask;
+    unsigned paginationRevision = 0;
     std::string search;
     ShelfOrder order = ShelfOrder::Recent;
     std::vector<size_t> visibleBooks;
@@ -222,6 +224,18 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         std::unique_ptr<char, decltype(&std::free)> serialized(json_dumps(progress.get(), JSON_COMPACT), std::free);
         if (!serialized) throw std::runtime_error("无法编码阅读位置");
         saveFile(progressPath, serialized.get());
+    };
+    const auto positionLabel = [&] {
+        if (!settings.showProgress || pages.empty() || chapterIndex >= chapters.size()) return std::string{};
+        return progressLabel(bookPercent(chapters, chapterIndex, document, pages.at(page).offset),
+            settings.showPageNumbers, bookPageCounts, chapterIndex, page);
+    };
+    const auto changeProgressDisplay = [&] {
+        settings.showProgress = true;
+        settings.showPageNumbers = !settings.showPageNumbers;
+        persist();
+        if (settings.showPageNumbers && bookPageCounts.empty()) message = PendingPageNumbers;
+        else message.clear();
     };
     auto reflow = [&](const IDocument& content, size_t offset) {
         auto layout = layoutDocument(renderer, content, fontSize, documentFont);
@@ -307,6 +321,8 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 highlightTarget.clear();
             }
             message = document.warning;
+            if (chapterIndex >= bookPageCounts.size() || bookPageCounts[chapterIndex] != pages.size()) bookPageCounts.clear();
+            if (bookPageCounts.empty()) ++paginationRevision;
             persist();
         };
         *coverStop = true; requestedCovers.clear();
@@ -353,7 +369,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 highlights = parseHighlights(json_object_get(json_object_get(json_object_get(progress.get(), "books"), bookId.c_str()), "highlights"), true);
                 highlights.insert(highlights.end(), marks.begin(), marks.end());
                 highlightStatus = status; highlightSelection = 0; highlightTarget.clear();
-                chapters = result;
+                chapters = result; ++paginationRevision;
                 pages.clear();
                 chapterIndex = chapterSelection = 0;
                 screen = Screen::Chapters;
@@ -482,7 +498,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         if (downloading.valid() && downloading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             try { downloading.get(); message = downloadStop->load() ? "下载已暂停" : "全书已下载"; }
             catch (const std::exception& error) { message = downloadStop->load() ? "下载已暂停" : error.what(); }
-            downloads = offline->list(); dirty = true;
+            downloads = offline->list(); ++paginationRevision; dirty = true;
         }
         if (displayedDownloadRevision != downloadRevision->load()) {
             displayedDownloadRevision = downloadRevision->load(); downloads = offline->list(); dirty = true;
@@ -494,6 +510,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 complete();
             } catch (const std::exception& error) {
                 message = error.what();
+                bookPageCounts.clear(); ++paginationRevision;
                 narrating = false; speech.stop(); settings.autoPageSeconds = 0;
                 loading.clear();
                 loginActive = false;
@@ -560,12 +577,17 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         hidGetTouchScreenStates(&touch, 1);
         if (touch.count && !touched && !pending.valid()) {
             const auto& point = touch.touches[0];
-            if (screen == Screen::Downloads && point.x >= 1090 && point.y < 88) {
+            if (screen == Screen::Reader && point.y >= 88 && point.y < 138) {
+                const auto seconds = (ledger ? ledger->pending() : 0) + readingTime.pendingSeconds();
+                const auto status = readerStatusLayout(positionLabel(), seconds, labelFont.get(), smallFont.get());
+                if (settings.showProgress && int(point.x) >= status.progress.x - 12) {
+                    try { changeProgressDisplay(); } catch (const std::exception& error) { message = error.what(); }
+                } else if (int(point.x) >= status.sync.x - 12 && int(point.x) < status.sync.x + status.sync.w + 12) manualSync = true;
+                dirty = true;
+            } else if (screen == Screen::Downloads && point.x >= 1090 && point.y < 88) {
                 buttons |= HidNpadButton_B;
             } else if ((screen == Screen::Shelf || screen == Screen::Chapters) && point.x >= 900 && point.x < 1090 && point.y < 88) {
                 buttons |= screen == Screen::Shelf ? HidNpadButton_Y : HidNpadButton_X;
-            } else if (screen == Screen::Reader && point.x >= 790 && point.x < 1000 && point.y >= 88 && point.y < 138) {
-                manualSync = true; dirty = true;
             } else if (point.x >= 1090 && point.y < 88 && screen != Screen::Logout && screen != Screen::DeleteDownload) {
                 buttons |= HidNpadButton_StickL;
             } else if (screen == Screen::Settings && point.y >= 154 && point.y < 616) {
@@ -613,7 +635,13 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                         const size_t offset = pages.empty() ? 0 : pages.at(page).offset;
                         if (settingSelection == 0) settings.font = (settings.font + ((buttons & HidNpadButton_AnyLeft) ? 2 : 1)) % 3;
                         if (settingSelection == 1) fontSize = std::clamp(fontSize + ((buttons & HidNpadButton_AnyLeft) ? -2 : 2), 24, 40);
-                        if (settingSelection == 2) settings.showProgress = !settings.showProgress;
+                        if (settingSelection == 2) {
+                            const int current = !settings.showProgress ? 2 : settings.showPageNumbers ? 1 : 0;
+                            const int next = (current + ((buttons & HidNpadButton_AnyLeft) ? 2 : 1)) % 3;
+                            settings.showProgress = next != 2; settings.showPageNumbers = next == 1;
+                            if (next == 1 && bookPageCounts.empty()) message = PendingPageNumbers;
+                            else if (message == PendingPageNumbers) message.clear();
+                        }
                         if (settingSelection == 3) settings.showClock = !settings.showClock;
                         if (settingSelection == 4) settings.showBattery = !settings.showBattery;
                         if (settingSelection == 5) settings.showHelp = !settings.showHelp;
@@ -741,7 +769,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                         if (downloading.valid() && downloadId == id) stopDownload();
                         if (prefetchClient) prefetchClient->cancel();
                         if (prefetch.valid()) { try { prefetch.get(); } catch (const std::exception&) {} prefetch = {}; }
-                        offline->erase(id); chapterCache.clear(); prefetchKey.clear();
+                        offline->erase(id); chapterCache.clear(); prefetchKey.clear(); ++paginationRevision;
                         showDownloads(); message = "已清理下载，阅读位置和待同步时长已保留";
                     }
                 } else if (screen == Screen::Chapters) {
@@ -912,6 +940,36 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         } catch (const std::exception& error) { syncError = error.what(); nextReport = Clock::now() + std::chrono::seconds(30); }
         wasReading = reading;
 
+        const auto currentPagination = pages.empty() || bookIndex >= books.size() ? std::string{} :
+            books[bookIndex].id + ":" + std::to_string(fontSize) + ":" + std::to_string(settings.font) + ":" + std::to_string(paginationRevision);
+        if (currentPagination != paginationContext) {
+            *paginationCancel = true; bookPageCounts.clear(); paginationContext = currentPagination;
+        }
+        if (pagination.valid() && pagination.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try {
+                auto counts = pagination.get();
+                if (paginationTask == currentPagination && counts.size() == chapters.size() &&
+                        chapterIndex < counts.size() && counts[chapterIndex] == pages.size()) bookPageCounts = std::move(counts);
+                if (!bookPageCounts.empty() && message == PendingPageNumbers) message.clear();
+            } catch (const std::exception&) { /* An unavailable chapter or a cancelled count keeps percentage mode. */ }
+            dirty = true;
+        }
+        if (!currentPagination.empty() && !pagination.valid() && paginationTask != currentPagination && offline && !pending.valid()) {
+            paginationTask = currentPagination;
+            paginationCancel = std::make_shared<std::atomic<bool>>(false);
+            pagination = std::async(std::launch::async, [saved = offline, id = books[bookIndex].id, catalog = chapters,
+                    size = fontSize, face = settings.font, fontOpener, cancel = paginationCancel] {
+                ReaderFonts counterFonts(fontOpener);
+                const FontLookup lookup = [&](const ITextStyle& style) { return counterFonts.get(size, face, style); };
+                const auto cancelled = [cancel] { return cancel->load(); };
+                // Increment the geometry version whenever layout rules or bundled fonts change.
+                const auto key = "pages-v1:1088x456:" + std::to_string(size) + ":" + std::to_string(face);
+                return paginateBook(*saved, id, catalog, key, [&](const IDocument& content) {
+                    return countDocumentPages(content, size, lookup, cancelled);
+                }, cancelled);
+            });
+        }
+
         if (Clock::now() - lastStatusUpdate >= std::chrono::seconds(5)) {
             const auto now = std::time(nullptr);
             char time[6] = {};
@@ -944,7 +1002,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 if (!narrating && settings.autoPageSeconds) status += "    自动翻页 " + std::to_string(settings.autoPageSeconds) + "秒";
                 const auto seconds = (ledger ? ledger->pending() : 0) + readingTime.pendingSeconds();
                 const auto state = reporting.valid() ? SyncState::Sending : !syncError.empty() ? SyncState::Failed : seconds ? SyncState::Pending : SyncState::Saved;
-                drawReaderHeader(renderer, title, status, settings.showProgress ? std::to_string(page + 1) + " / " + std::to_string(pages.size()) : "",
+                drawReaderHeader(renderer, title, status, positionLabel(),
                     seconds, state, dark, titleFont.get(), labelFont.get(), smallFont.get());
             }
 
@@ -965,7 +1023,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 draw("阅读显示与字体，修改后自动保存", 96, 94, labelFont.get(), muted);
                 const std::vector<std::pair<std::string, std::string>> rows{
                     {"正文字体", settings.font == 0 ? "思源黑体" : settings.font == 1 ? "思源宋体" : "系统字体"}, {"字号", std::to_string(fontSize)},
-                    {"显示阅读进度", settings.showProgress ? "开" : "关"}, {"显示当前时间", settings.showClock ? "开" : "关"},
+                    {"进度显示", !settings.showProgress ? "关闭" : settings.showPageNumbers ? "全书页数" : "百分比"}, {"显示当前时间", settings.showClock ? "开" : "关"},
                     {"显示剩余电量", settings.showBattery ? "开" : "关"}, {"显示阅读按键提示", settings.showHelp ? "开" : "关"},
                     {"阅读主题", dark ? "夜间" : "日间"},
                     {"日间背景", settings.background == 0 ? "纸白" : settings.background == 1 ? "素白" : settings.background == 2 ? "浅绿" : "雾蓝"},
@@ -1056,8 +1114,10 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         svcSleepThread(16000000);
     }
     speech.stop();
+    *paginationCancel = true;
     readingTime.pause();
     if (ledger) readingTime.checkpoint(*ledger);
+    if (pagination.valid()) { try { pagination.get(); } catch (const std::exception&) {} }
     stopDownload();
     if (prefetchClient) prefetchClient->cancel();
     api.cancel();

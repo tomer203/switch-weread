@@ -24,6 +24,7 @@ struct IBook {
 struct IChapter {
     int uid;
     std::string title, resources;
+    int64_t wordCount = 1;
 };
 
 using Json = std::unique_ptr<json_t, decltype(&json_decref)>;

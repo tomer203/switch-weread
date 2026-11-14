@@ -19,6 +19,9 @@ public:
     void save(const std::string& book, int chapter, const IDocument& document);
     std::shared_ptr<IDocument> load(const std::string& book, int chapter) const;
     std::vector<IDownload> list() const;
+    std::string pageIndexKey(const std::string& book, const std::vector<IChapter>& catalog, const std::string& layout) const;
+    std::vector<size_t> pageCounts(const std::string& book, const std::string& key, size_t chapters) const;
+    void savePageCounts(const std::string& book, const std::string& key, const std::vector<size_t>& counts);
     void erase(const std::string& book);
 private:
     std::string directory(const std::string& book) const;

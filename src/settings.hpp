@@ -7,6 +7,7 @@ struct ISettings {
     int autoPageSeconds = 0, speechSpeed = 100, sleepMinutes = 0;
     bool dark = false;
     bool showProgress = true, showClock = true, showBattery = true, showHelp = true;
+    bool showPageNumbers = false;
 };
 ISettings readSettings(json_t* root);
 void writeSettings(json_t* root, const ISettings& settings);

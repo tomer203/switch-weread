@@ -9,7 +9,7 @@ int main() {
     char temp[] = "/tmp/weread-download-XXXXXX"; assert(mkdtemp(temp));
     const std::string root(temp);
     const IBook first{"1", "第一本书", "作者", "", 0, 30}, second{"2", "另一本书", "作者", "", 0, 0};
-    const std::vector<IChapter> catalog{{10,"第一章",""},{20,"第二章",""}};
+    const std::vector<IChapter> catalog{{10,"第一章","",100},{20,"第二章","",900}};
     auto document = parseDocument("<p class='quote'>文字 <em>强调</em><sup>1</sup></p><img src='a.png'>", ".quote {font-family:KaiTi;margin-top:1em}", true);
     document.images["a.png"] = std::string("\0\1\2\xff", 4);
     {
@@ -23,6 +23,7 @@ int main() {
     }
     {
         DownloadStore store(root + "/offline"); assert(store.shelf().size() == 2 && store.chapters("1").size() == 2);
+        assert(store.chapters("1")[1].wordCount == 900);
         const auto restored = store.load("1", 10); assert(restored);
         assert(restored->blocks.at(0).runs.at(0).text == "文字 " && restored->blocks.at(0).runs.at(1).style.italic);
         assert(restored->blocks.at(0).runs.at(0).style.family == 2 && restored->blocks.at(0).runs.at(2).style.shift < 0);

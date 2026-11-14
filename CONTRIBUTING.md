@@ -14,7 +14,7 @@ sudo apt-get install build-essential pkg-config libmbedtls-dev libxml2-dev \
 make check
 ```
 
-mbedTLS 3.x 的 API 不兼容当前实现。`make check` 不需要账号或网络；覆盖保存恢复、书架筛选与导航、图文解析分页、资源包边界、登录响应和计时协议，以及下载重启恢复、损坏章节、清理隔离、上报超时/部分计入/节流/令牌失效等回归。
+mbedTLS 3.x 的 API 不兼容当前实现。`make check` 不需要账号或网络；覆盖保存恢复、书架筛选与导航、图文解析分页、资源包边界、登录响应和计时协议，以及下载重启恢复、损坏章节、清理隔离、上报超时/部分计入/节流/令牌失效等回归。全书分页还覆盖字数加权百分比、跨章页码、索引失效与取消、图片计数和实际分页一致性，以及状态栏文字的视觉右对齐。
 
 ```sh
 make smoke
@@ -36,7 +36,7 @@ make smoke
 
 编译使用 `-Wall -Wextra -Werror`。主机测试和交叉编译不能代替真机验证；涉及字体、手柄、触屏、休眠和内存的修改，请明确记录真机是否验证。
 
-`make preview` 输出 `build/preview/reader.png`、`reader-dark.png` 和 `downloads.png`。它是主机软件渲染预览，不是真机截图；与应用共用排版、阅读头部与下载列表绘制函数。
+`make preview` 输出 `build/preview/reader.png`（百分比）、`reader-pages.png`（全书页码）、`reader-dark.png` 和 `downloads.png`。它是主机软件渲染预览，不是真机截图；与应用共用排版、阅读头部与下载列表绘制函数。
 
 ## 代码导航
 
@@ -47,6 +47,7 @@ make smoke
 - `src/sync.cpp`：账号独立的持久时长队列、上报节流、云端回读确认与重试。
 - `src/downloads.cpp`：章节、样式、图片的校验保存、恢复及清理。
 - `src/preview.cpp`：离线界面预览入口。
+- `src/pagination.cpp`：全书加权百分比、跨章页码和可取消的下载书籍页数索引。
 - `src/document.cpp`、`src/view.cpp`：图文解析、资源包读取、分页与 SDL 渲染。
 - `src/shelf.cpp`、`src/reader.cpp`：书架操作、标题换行与文件保存恢复。
 - `src/__tests__/`：与源文件一一对应的主机回归测试。

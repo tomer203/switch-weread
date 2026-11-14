@@ -17,7 +17,7 @@ ISettings readSettings(json_t* root) {
     if (json_is_integer(json_object_get(root, "speechSpeed"))) settings.speechSpeed = static_cast<int>(std::clamp<json_int_t>(json_integer_value(json_object_get(root, "speechSpeed")), 50, 200));
     for (const auto& item : {std::pair{"dark", &settings.dark},
             {"showProgress", &settings.showProgress}, {"showClock", &settings.showClock},
-            {"showBattery", &settings.showBattery}, {"showHelp", &settings.showHelp}}) {
+            {"showBattery", &settings.showBattery}, {"showHelp", &settings.showHelp}, {"showPageNumbers", &settings.showPageNumbers}}) {
         auto* value = json_object_get(root, item.first);
         if (json_is_boolean(value)) *item.second = json_is_true(value);
     }
@@ -33,7 +33,7 @@ void writeSettings(json_t* root, const ISettings& settings) {
     json_object_set_new(root, "speechSpeed", json_integer(settings.speechSpeed));
     for (const auto& item : {std::pair{"dark", settings.dark},
             {"showProgress", settings.showProgress}, {"showClock", settings.showClock},
-            {"showBattery", settings.showBattery}, {"showHelp", settings.showHelp}})
+            {"showBattery", settings.showBattery}, {"showHelp", settings.showHelp}, {"showPageNumbers", settings.showPageNumbers}})
         json_object_set_new(root, item.first, json_boolean(item.second));
 }
 }
