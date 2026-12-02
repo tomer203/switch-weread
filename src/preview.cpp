@@ -46,6 +46,16 @@ int main(int argc, char** argv) {
         drawPage(renderer, pages.front(), font, {36,47,49,255});
         IPage help; help.items.push_back({"L/R 翻页  ↑ 听书/暂停  ↓ 停止  X 划线  B 目录  ZL/ZR 字号/语速", {22.f / 30}, {96,671,1088,32}, {}, 0});
         drawPage(renderer, help, font, {88,105,107,255}); save("reader.png");
+        // Same specimen at the two narrower reader margin presets, for layout comparison.
+        for (const auto& preset : {std::pair{64, "reader-margin-64.png"}, {36, "reader-margin-36.png"}}) {
+            const auto narrow = layoutDocument(renderer, document, 30, font, readerGeometry(preset.first));
+            std::cout << "margin " << preset.first << " -> " << narrow.size() << " pages, "
+                      << pages.size() << " at margin 96\n";
+            SDL_SetRenderDrawColor(renderer, 246,243,235,255); SDL_RenderClear(renderer);
+            drawReaderHeader(renderer, "第十六章  山间来信", "21:36    电量 82%", progressLabel(37, false, {}, 0, 0), 42, SyncState::Pending, false, heading, label, small);
+            drawPage(renderer, narrow.front(), font, {36,47,49,255}); drawPage(renderer, help, font, {88,105,107,255});
+            save(preset.second);
+        }
         SDL_SetRenderDrawColor(renderer, 246,243,235,255); SDL_RenderClear(renderer);
         drawReaderHeader(renderer, "第十六章  山间来信", "21:36    电量 82%", progressLabel(37, true, {112, pages.size(), 184}, 1, 0),
             42, SyncState::Pending, false, heading, label, small);

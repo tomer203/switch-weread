@@ -51,9 +51,13 @@ static void text(SDL_Renderer* renderer, const std::string& value, int x, int y,
     SDL_Rect from{0, 0, std::min(maxWidth, surface->w), surface->h}, to{x, y, from.w, from.h};
     SDL_RenderCopy(renderer, texture.get(), &from, &to);
 }
+IGeometry readerGeometry(int sideMargin) {
+    const int left = std::clamp(sideMargin, 32, 120);
+    return {left, 1280 - left * 2, 146, 456};
+}
 static std::vector<IPage> paginate(SDL_Renderer* renderer, const IDocument& doc, int baseSize, const FontLookup& font,
-        bool counting, const std::function<bool()>& cancelled) {
-    constexpr int width = 1088, height = 456;
+        bool counting, const std::function<bool()>& cancelled, const IGeometry& geo) {
+    const int width = geo.width, height = geo.height;
     std::vector<IPage> pages(1); int y = 0;
     std::map<std::pair<TTF_Font*, std::string>, std::pair<int, int>> widths;
     const auto measure = [&](TTF_Font* face, const std::string& value) {
@@ -83,12 +87,12 @@ static std::vector<IPage> paginate(SDL_Renderer* renderer, const IDocument& doc,
                 const auto scale = std::min({1.f, static_cast<float>(width) / w, static_cast<float>(height - 24) / h});
                 w = std::max(1, static_cast<int>(w * scale)); h = std::max(1, static_cast<int>(h * scale));
                 if (y + h > height && !pages.back().items.empty()) nextPage(block.offset);
-                pages.back().items.push_back({"", {}, {96 + (width - w) / 2, 146 + y, w, h}, image, block.offset});
+                pages.back().items.push_back({"", {}, {geo.left + (width - w) / 2, geo.top + y, w, h}, image, block.offset});
                 y += h + 24;
             } else {
                 if (y + 48 > height) nextPage(block.offset);
                 pages.back().items.push_back({block.alt.empty() ? "图片未加载（可重新打开章节重试）" : block.alt,
-                    {.8f, 1.6f, 0, false, false, 1}, {96, 146 + y, width, 32}, {}, block.offset});
+                    {.8f, 1.6f, 0, false, false, 1}, {geo.left, geo.top + y, width, 32}, {}, block.offset});
                 y += 48;
             }
             continue;
@@ -101,8 +105,8 @@ static std::vector<IPage> paginate(SDL_Renderer* renderer, const IDocument& doc,
             if (y + lineHeight > height && !pages.back().items.empty()) nextPage(line.front().offset);
             const int shift = block.style.align == 1 ? (width - x) / 2 : block.style.align == 2 ? width - x : 0;
             for (auto& item : line) {
-                item.rect.x += 96 + std::max(0, shift);
-                item.rect.y += 146 + y + ascent + (lineHeight - ascent - descent) / 2;
+                item.rect.x += geo.left + std::max(0, shift);
+                item.rect.y += geo.top + y + ascent + (lineHeight - ascent - descent) / 2;
                 pages.back().items.push_back(std::move(item));
             }
             y += lineHeight; x = 0; lineHeight = ascent = descent = 0; line.clear();
@@ -163,11 +167,13 @@ static std::vector<IPage> paginate(SDL_Renderer* renderer, const IDocument& doc,
     if (pages.size() > 1 && pages.back().items.empty()) pages.pop_back();
     return pages;
 }
-std::vector<IPage> layoutDocument(SDL_Renderer* renderer, const IDocument& document, int baseSize, const FontLookup& font) {
-    return paginate(renderer, document, baseSize, font, false, {});
+std::vector<IPage> layoutDocument(SDL_Renderer* renderer, const IDocument& document, int baseSize, const FontLookup& font,
+        const IGeometry& geometry) {
+    return paginate(renderer, document, baseSize, font, false, {}, geometry);
 }
-size_t countDocumentPages(const IDocument& document, int baseSize, const FontLookup& font, const std::function<bool()>& cancelled) {
-    return paginate(nullptr, document, baseSize, font, true, cancelled).size();
+size_t countDocumentPages(const IDocument& document, int baseSize, const FontLookup& font, const std::function<bool()>& cancelled,
+        const IGeometry& geometry) {
+    return paginate(nullptr, document, baseSize, font, true, cancelled, geometry).size();
 }
 size_t documentPage(const std::vector<IPage>& pages, size_t offset) {
     auto it = std::upper_bound(pages.begin(), pages.end(), offset, [](size_t value, const IPage& p) { return value < p.offset; });

@@ -238,7 +238,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         else message.clear();
     };
     auto reflow = [&](const IDocument& content, size_t offset) {
-        auto layout = layoutDocument(renderer, content, fontSize, documentFont);
+        auto layout = layoutDocument(renderer, content, fontSize, documentFont, readerGeometry(settings.sideMargin));
         if (layout.empty()) throw std::runtime_error("本章没有可显示的内容");
         if (&content != &document) document = content;
         pages = std::move(layout);
@@ -629,39 +629,40 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 }
                 if (screen == Screen::Settings) {
                     if ((buttons & HidNpadButton_AnyUp) && settingSelection) --settingSelection;
-                    if ((buttons & HidNpadButton_AnyDown) && settingSelection < 11) ++settingSelection;
+                    if ((buttons & HidNpadButton_AnyDown) && settingSelection < 12) ++settingSelection;
                     if (buttons & HidNpadButton_B) { persist(); screen = settingsReturn; }
                     if (buttons & (HidNpadButton_A | HidNpadButton_AnyLeft | HidNpadButton_AnyRight)) {
                         const size_t offset = pages.empty() ? 0 : pages.at(page).offset;
                         if (settingSelection == 0) settings.font = (settings.font + ((buttons & HidNpadButton_AnyLeft) ? 2 : 1)) % 3;
                         if (settingSelection == 1) fontSize = std::clamp(fontSize + ((buttons & HidNpadButton_AnyLeft) ? -2 : 2), 24, 40);
-                        if (settingSelection == 2) {
+                        if (settingSelection == 2) settings.sideMargin = nextSideMargin(settings.sideMargin, buttons & HidNpadButton_AnyLeft);
+                        if (settingSelection == 3) {
                             const int current = !settings.showProgress ? 2 : settings.showPageNumbers ? 1 : 0;
                             const int next = (current + ((buttons & HidNpadButton_AnyLeft) ? 2 : 1)) % 3;
                             settings.showProgress = next != 2; settings.showPageNumbers = next == 1;
                             if (next == 1 && bookPageCounts.empty()) message = PendingPageNumbers;
                             else if (message == PendingPageNumbers) message.clear();
                         }
-                        if (settingSelection == 3) settings.showClock = !settings.showClock;
-                        if (settingSelection == 4) settings.showBattery = !settings.showBattery;
-                        if (settingSelection == 5) settings.showHelp = !settings.showHelp;
-                        if (settingSelection == 6) dark = !dark;
-                        if (settingSelection == 7) settings.background = (settings.background + ((buttons & HidNpadButton_AnyLeft) ? 3 : 1)) % 4;
-                        if (settingSelection == 8) settings.autoPageSeconds = std::clamp(settings.autoPageSeconds + ((buttons & HidNpadButton_AnyLeft) ? -5 : 5), 0, 120);
-                        if (settingSelection == 9) toggleNarration();
-                        if (settingSelection == 10) {
+                        if (settingSelection == 4) settings.showClock = !settings.showClock;
+                        if (settingSelection == 5) settings.showBattery = !settings.showBattery;
+                        if (settingSelection == 6) settings.showHelp = !settings.showHelp;
+                        if (settingSelection == 7) dark = !dark;
+                        if (settingSelection == 8) settings.background = (settings.background + ((buttons & HidNpadButton_AnyLeft) ? 3 : 1)) % 4;
+                        if (settingSelection == 9) settings.autoPageSeconds = std::clamp(settings.autoPageSeconds + ((buttons & HidNpadButton_AnyLeft) ? -5 : 5), 0, 120);
+                        if (settingSelection == 10) toggleNarration();
+                        if (settingSelection == 11) {
                             settings.speechSpeed = std::clamp(settings.speechSpeed + ((buttons & HidNpadButton_AnyLeft) ? -25 : 25), 50, 200);
                             speech.setSpeed(settings.speechSpeed / 100.);
                         }
-                        if (settingSelection == 11) {
+                        if (settingSelection == 12) {
                             const int values[]{0, 15, 30, 45, 60, 90, 120, -1};
                             const auto found = std::find(std::begin(values), std::end(values), settings.sleepMinutes);
                             const int index = found == std::end(values) ? 0 : int(found - std::begin(values));
                             settings.sleepMinutes = values[(index + ((buttons & HidNpadButton_AnyLeft) ? 7 : 1)) % 8];
                             resetListeningTimer();
                         }
-                        if (settingSelection <= 1) {
-                            fonts.clear();
+                        if (settingSelection <= 2) {
+                            if (settingSelection <= 1) fonts.clear();
                             bodyFont.reset(openFont(fontSize));
                             if (!pages.empty()) reflow(document, offset);
                         }
@@ -941,7 +942,8 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         wasReading = reading;
 
         const auto currentPagination = pages.empty() || bookIndex >= books.size() ? std::string{} :
-            books[bookIndex].id + ":" + std::to_string(fontSize) + ":" + std::to_string(settings.font) + ":" + std::to_string(paginationRevision);
+            books[bookIndex].id + ":" + std::to_string(fontSize) + ":" + std::to_string(settings.font) +
+            ":" + std::to_string(settings.sideMargin) + ":" + std::to_string(paginationRevision);
         if (currentPagination != paginationContext) {
             *paginationCancel = true; bookPageCounts.clear(); paginationContext = currentPagination;
         }
@@ -958,14 +960,16 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
             paginationTask = currentPagination;
             paginationCancel = std::make_shared<std::atomic<bool>>(false);
             pagination = std::async(std::launch::async, [saved = offline, id = books[bookIndex].id, catalog = chapters,
-                    size = fontSize, face = settings.font, fontOpener, cancel = paginationCancel] {
+                    size = fontSize, face = settings.font, margin = settings.sideMargin, fontOpener, cancel = paginationCancel] {
                 ReaderFonts counterFonts(fontOpener);
                 const FontLookup lookup = [&](const ITextStyle& style) { return counterFonts.get(size, face, style); };
                 const auto cancelled = [cancel] { return cancel->load(); };
-                // Increment the geometry version whenever layout rules or bundled fonts change.
-                const auto key = "pages-v1:1088x456:" + std::to_string(size) + ":" + std::to_string(face);
+                const auto geo = readerGeometry(margin);
+                // The key records the text area so a layout change re-counts the book instead of reusing stale page totals.
+                const auto key = "pages-v1:" + std::to_string(geo.width) + "x" + std::to_string(geo.height) +
+                    ":" + std::to_string(size) + ":" + std::to_string(face);
                 return paginateBook(*saved, id, catalog, key, [&](const IDocument& content) {
-                    return countDocumentPages(content, size, lookup, cancelled);
+                    return countDocumentPages(content, size, lookup, cancelled, geo);
                 }, cancelled);
             });
         }
@@ -1023,6 +1027,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
                 draw("阅读显示与字体，修改后自动保存", 96, 94, labelFont.get(), muted);
                 const std::vector<std::pair<std::string, std::string>> rows{
                     {"正文字体", settings.font == 0 ? "思源黑体" : settings.font == 1 ? "思源宋体" : "系统字体"}, {"字号", std::to_string(fontSize)},
+                    {"页边距", settings.sideMargin == 96 ? "标准" : settings.sideMargin == 64 ? "窄" : "极窄"},
                     {"进度显示", !settings.showProgress ? "关闭" : settings.showPageNumbers ? "全书页数" : "百分比"}, {"显示当前时间", settings.showClock ? "开" : "关"},
                     {"显示剩余电量", settings.showBattery ? "开" : "关"}, {"显示阅读按键提示", settings.showHelp ? "开" : "关"},
                     {"阅读主题", dark ? "夜间" : "日间"},

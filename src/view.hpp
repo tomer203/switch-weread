@@ -31,9 +31,13 @@ private:
     FontOpener _open;
     std::map<std::tuple<int,int,bool,int>, std::shared_ptr<TTF_Font>> _fonts;
 };
+struct IGeometry { int left = 96, width = 1088, top = 146, height = 456; };
+IGeometry readerGeometry(int sideMargin);
 Texture imageTexture(SDL_Renderer* renderer, const std::string& bytes);
-std::vector<IPage> layoutDocument(SDL_Renderer* renderer, const IDocument& document, int baseSize, const FontLookup& font);
-size_t countDocumentPages(const IDocument& document, int baseSize, const FontLookup& font, const std::function<bool()>& cancelled);
+std::vector<IPage> layoutDocument(SDL_Renderer* renderer, const IDocument& document, int baseSize, const FontLookup& font,
+    const IGeometry& geometry = {});
+size_t countDocumentPages(const IDocument& document, int baseSize, const FontLookup& font, const std::function<bool()>& cancelled,
+    const IGeometry& geometry = {});
 size_t documentPage(const std::vector<IPage>& pages, size_t offset);
 void drawPage(SDL_Renderer* renderer, const IPage& page, const FontLookup& font, SDL_Color color, const std::vector<IHighlight>& highlights = {}, std::pair<size_t, size_t> speaking = {});
 void drawBook(SDL_Renderer* renderer, const IBook& book, const Texture& cover, SDL_Rect rect,
