@@ -18,6 +18,9 @@ public:
     std::vector<IChapter> chapters(const std::string& book) const;
     void save(const std::string& book, int chapter, const IDocument& document);
     std::shared_ptr<IDocument> load(const std::string& book, int chapter) const;
+    // Cheap resume test for the whole-book downloader: it compares the recorded size with the
+    // file on disk instead of reading and hashing the chapter, which costs seconds per chapter on SD.
+    bool cached(const std::string& book, int chapter) const;
     std::vector<IDownload> list() const;
     std::string pageIndexKey(const std::string& book, const std::vector<IChapter>& catalog, const std::string& layout) const;
     std::vector<size_t> pageCounts(const std::string& book, const std::string& key, size_t chapters) const;

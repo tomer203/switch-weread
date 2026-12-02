@@ -130,7 +130,8 @@ std::vector<IChapter> DownloadStore::chapters(const std::string& book) const {
 }
 void DownloadStore::save(const std::string& book, int chapter, const IDocument& document) {
     std::lock_guard<std::recursive_mutex> lock(_mutex);
-    if (chapter <= 0 || document.blocks.empty() || !document.warning.empty()) throw std::runtime_error("章节未完整下载，可稍后继续");
+    if (chapter <= 0 || document.blocks.empty()) throw std::runtime_error("章节未完整下载，可稍后继续");
+    if (!document.warning.empty()) throw std::runtime_error("章节未完整下载：" + document.warning);
     const auto path = directory(book);
     auto manifest = parse(read(path + "/manifest.json", 4 * 1024 * 1024));
     if (!manifest) throw std::runtime_error("请先下载目录");
@@ -180,6 +181,16 @@ std::shared_ptr<IDocument> DownloadStore::load(const std::string& book, int chap
         if (at != bytes.size()) throw std::runtime_error("下载校验失败");
         return document;
     } catch (const std::exception&) { std::remove(path.c_str()); return {}; }
+}
+bool DownloadStore::cached(const std::string& book, int chapter) const {
+    std::lock_guard<std::recursive_mutex> lock(_mutex);
+    if (chapter <= 0) return false;
+    auto manifest = parse(read(directory(book) + "/manifest.json", 4 * 1024 * 1024));
+    const auto key = std::to_string(chapter);
+    const auto expected = json_integer_value(json_object_get(json_object_get(manifest.get(), "sizes"), key.c_str()));
+    if (expected <= 39) return false;
+    struct stat info{};
+    return stat((directory(book) + "/" + key + ".chapter").c_str(), &info) == 0 && info.st_size == expected;
 }
 std::vector<IDownload> DownloadStore::list() const {
     std::lock_guard<std::recursive_mutex> lock(_mutex);

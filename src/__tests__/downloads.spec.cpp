@@ -16,6 +16,8 @@ int main() {
         DownloadStore store(root + "/offline"); store.saveShelf({first, second}); store.begin(first, catalog);
         assert(store.list().at(0).completed == 0 && !store.load("1", 10));
         store.save("1", 10, document);
+        // The downloader's resume test must agree with load() without reading the body back.
+        assert(store.cached("1", 10) && !store.cached("1", 20) && !store.cached("1", 0) && !store.cached("2", 10));
         const auto items = store.list(); assert(items.at(0).completed == 1 && items.at(0).total == 2 && !items.at(0).complete());
         auto incomplete = document; incomplete.warning = "image request failed";
         bool failed = false; try { store.save("1", 20, incomplete); } catch (const std::runtime_error&) { failed = true; }
@@ -40,7 +42,7 @@ int main() {
         std::fstream damaged(file, std::ios::in | std::ios::out | std::ios::binary); damaged.seekp(45); damaged.put('!'); damaged.close();
         assert(!store.load("1", 10) && store.list().at(0).completed == 1);
         store.save("1", 10, document); assert(store.list().at(0).complete());
-        std::filesystem::resize_file(file, 14); assert(!store.load("1", 10));
+        std::filesystem::resize_file(file, 14); assert(!store.load("1", 10) && !store.cached("1", 10));
         store.save("1", 10, document);
         store.begin(second, catalog); store.save("2", 10, document);
         std::ofstream(root + "/reading.json") << "retained";

@@ -309,7 +309,7 @@ IDocument Client::chapter(const std::string& bookId, const IChapter& chapter) {
     std::string css, warning;
     if (format == "epub") {
         try { css = decodeChapter(piece(bookId, chapterUid, "e_2", 1, ps)); }
-        catch (const std::exception&) { warning = "本章样式未完整加载"; }
+        catch (const std::exception& error) { warning = std::string("本章样式未完整加载：") + error.what(); }
     }
     auto document = parseDocument(decoded, css, format == "epub");
     document.warning = warning;
@@ -329,7 +329,9 @@ IDocument Client::chapter(const std::string& bookId, const IChapter& chapter) {
             auto bytes = asset(block.image, &_cancelled, _cookiePath);
             if (total + bytes.size() > 32 * 1024 * 1024) throw std::runtime_error("图片内存限制");
             total += bytes.size(); document.images.emplace(name, std::move(bytes));
-        } catch (const std::exception&) { document.warning = "本章部分图片未能加载"; }
+        } catch (const std::exception& error) {
+            document.warning = document.warning.empty() ? std::string("本章图片未加载：") + error.what() : document.warning;
+        }
     }
     return document;
 }

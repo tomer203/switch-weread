@@ -28,6 +28,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <sys/stat.h>
 #include <vector>
 #include <tuple>
@@ -160,7 +161,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
     DocumentCache chapterCache;
     std::vector<IDownload> downloads;
     size_t downloadSelection = 0;
-    std::future<void> downloading;
+    std::future<std::vector<std::string>> downloading;
     std::shared_ptr<Client> downloadClient;
     std::shared_ptr<std::atomic<bool>> downloadStop;
     auto downloadRevision = std::make_shared<std::atomic<unsigned>>(0);
@@ -395,17 +396,42 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         downloadId = selected.id;
         downloadStop = std::make_shared<std::atomic<bool>>(false);
         downloadClient = std::make_shared<Client>(std::string(DataPath) + "/session.cookies");
-        downloading = std::async(std::launch::async, [saved = offline, client = downloadClient, stop = downloadStop, revision = downloadRevision, selected] {
+        downloading = std::async(std::launch::async, [saved = offline, client = downloadClient, stop = downloadStop, revision = downloadRevision, selected]
+                -> std::vector<std::string> {
             const auto catalog = client->chapters(selected.id);
-            if (stop->load()) return;
+            std::vector<std::string> failures;
+            if (stop->load()) return failures;
             saved->begin(selected, catalog); ++*revision;
+            bool stored = false;
             for (const auto& chapter : catalog) {
-                if (stop->load()) return;
-                if (saved->load(selected.id, chapter.uid)) continue;
-                const auto content = client->chapter(selected.id, chapter);
-                if (stop->load()) return;
-                saved->save(selected.id, chapter.uid, content); ++*revision;
+                if (stop->load()) break;
+                if (saved->cached(selected.id, chapter.uid)) continue;
+                // A chapter that fails must not strand the rest of the book, but a transient
+                // network or image error is worth a couple of quiet retries before giving up on it.
+                for (int attempt = 0; attempt < 3 && !stop->load(); ++attempt) {
+                    if (attempt) {
+                        const int seconds = attempt == 1 ? 2 : 8;
+                        for (int waited = 0; waited < seconds && !stop->load(); ++waited)
+                            std::this_thread::sleep_for(std::chrono::seconds(1));
+                    }
+                    try {
+                        const auto content = client->chapter(selected.id, chapter);
+                        if (stop->load()) return failures;
+                        saved->save(selected.id, chapter.uid, content);
+                        stored = true;
+                        break;
+                    } catch (const std::exception& error) {
+                        const std::string reason = error.what();
+                        failures.push_back(chapter.title + "：" + reason);
+                        // Size caps are structural; retrying only burns the backoff window.
+                        if (reason.find("限制") != std::string::npos) break;
+                    }
+                }
             }
+            // One recount for the whole download: bumping the revision per chapter restarts the
+            // book-wide page count after every saved chapter, which is quadratic on large books.
+            if (stored) ++*revision;
+            return failures;
         });
         showDownloads();
     };
@@ -496,7 +522,14 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
             dirty = true;
         }
         if (downloading.valid() && downloading.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-            try { downloading.get(); message = downloadStop->load() ? "下载已暂停" : "全书已下载"; }
+            try {
+                const auto failures = downloading.get();
+                if (downloadStop->load()) message = "下载已暂停";
+                else if (failures.empty()) message = "全书已下载";
+                // Report the first failure verbatim; it is the clue that tells us whether the cause
+                // was the network, a missing style chunk, or a chapter that exceeds the size caps.
+                else message = std::to_string(failures.size()) + " 章未完成，其余已保存：" + failures.front();
+            }
             catch (const std::exception& error) { message = downloadStop->load() ? "下载已暂停" : error.what(); }
             downloads = offline->list(); ++paginationRevision; dirty = true;
         }

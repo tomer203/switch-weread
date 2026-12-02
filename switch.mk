@@ -11,7 +11,7 @@ BUILD := build/switch
 OUTPUT := dist/switch/switch-weread/switch-weread
 APP_TITLE := 微信读书 / Switch WeRead
 APP_AUTHOR := jikkai
-APP_VERSION := 0.6.2
+APP_VERSION := 0.6.3
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 PKG := $(PORTLIBS)/bin/aarch64-none-elf-pkg-config
 PACKAGES := SDL2_image SDL2_ttf sdl2 libcurl jansson libxml-2.0 libarchive
