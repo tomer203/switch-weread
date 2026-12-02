@@ -396,7 +396,7 @@ void run(SDL_Renderer* renderer, const PlFontData& fontData, bool powerReady) {
         downloadId = selected.id;
         downloadStop = std::make_shared<std::atomic<bool>>(false);
         downloadClient = std::make_shared<Client>(std::string(DataPath) + "/session.cookies");
-        downloading = std::async(std::launch::async, [saved = offline, client = downloadClient, stop = downloadStop, revision = downloadRevision, selected]
+        downloading = std::async(std::launch::async, [saved = offline, client = downloadClient, stop = downloadStop, revision = downloadRevision, selected]()
                 -> std::vector<std::string> {
             const auto catalog = client->chapters(selected.id);
             std::vector<std::string> failures;
